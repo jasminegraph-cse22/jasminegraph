@@ -30,6 +30,7 @@ limitations under the License.
 #include "../../partitioner/stream/HDFSMultiThreadedHashPartitioner.h"
 #include "../../server/JasmineGraphServer.h"
 #include "../../util/telemetry/OpenTelemetryUtil.h"
+#include "TextChunker.h"
 class SQLiteDBInterface;
 
 using json = nlohmann::json;
@@ -40,7 +41,6 @@ Logger kg_pipeline_stream_handler_logger;
 
 const size_t MESSAGE_SIZE = 5 * 1024 * 1024;
 const size_t MAX_BUFFER_SIZE = MESSAGE_SIZE * 512;
-const size_t OVERLAP_BYTES = 1024;  // bytes to overlap between chunks to avoid splitting lines
 
 
 const std::string END_OF_STREAM_MARKER = "-1";
@@ -125,7 +125,8 @@ void Pipeline::streamFromHDFSIntoBuffer() {
     std::vector<char> buffer(std::stol(chunkSize));
     int64_t read_bytes = 0;
     int chunk_idx = 0;
-    std::string leftover;
+    int64_t position = std::max(startFromBytes, 0L);
+    TextChunker chunker(static_cast<size_t>(std::stod(chunkSize) * 0.3));
 
     if (startFromBytes > 0) {
         if (startFromBytes >= total_file_size) {
@@ -160,42 +161,12 @@ void Pipeline::streamFromHDFSIntoBuffer() {
                                                "remaining bytes: " + std::to_string(remaining_bytes) + ", " +
                                                "progress: " + std::to_string(percent_read) + "%");
         kg_pipeline_stream_handler_logger.info("Starting to process chunk " + std::to_string(chunk_idx));
-        std::string chunk_text = leftover + std::string(buffer.data(), read_bytes);
-
-        kg_pipeline_stream_handler_logger.debug("Read chunk " + std::to_string(chunk_idx) + " with " +
-                                               std::to_string(read_bytes) + " bytes");
-        kg_pipeline_stream_handler_logger.debug("Current leftover size: " + std::to_string(leftover.size()));
-
-        size_t split_pos = chunk_text.rfind(Conts::HIGH_LEVEL_CHUNK_SEPERATOR);
-        if (split_pos == std::string::npos) {
-            // If no paragraph boundary, split at last newline
-            split_pos = chunk_text.find_last_of(Conts::LOW_LEVEL_CHUNK_SEPERATOR);
-        }
-        // Find last newline to keep only complete lines in chunk pushed to
-        // dataBuffer
-        if (split_pos == std::string::npos) {
-            kg_pipeline_stream_handler_logger.debug("No newline found in chunk " + std::to_string(chunk_idx) +
-                                                   ", storing as leftover");
-            leftover = chunk_text;
-            kg_pipeline_stream_handler_logger.debug("Updated leftover size: " + std::to_string(leftover.size()));
+        position += read_bytes;
+        std::string chunk_text = chunker.add(std::string(buffer.data(), read_bytes), position >= total_file_size);
+        if (chunk_text.empty()) {
+            kg_pipeline_stream_handler_logger.debug("No complete line yet, reading more");
             continue;
         }
-
-        // Split into complete lines and leftover partial line
-        std::string full_lines_chunk = chunk_text.substr(0, split_pos + 1);
-        size_t overlap_start = (full_lines_chunk.size() > std::stod(chunkSize)*0.3) ? full_lines_chunk.size() -
-            std::stod(chunkSize)*0.3 : 0;
-
-        // make sure leftover starts at a newline
-        size_t newline_pos = full_lines_chunk.find(Conts::LOW_LEVEL_CHUNK_SEPERATOR, overlap_start);
-        if (newline_pos != std::string::npos && newline_pos + 1 < full_lines_chunk.size()) {
-            leftover = full_lines_chunk.substr(newline_pos + 1);
-        } else {
-            leftover.clear();
-        }
-
-        kg_pipeline_stream_handler_logger.debug("Full lines chunk size: " + std::to_string(full_lines_chunk.size()));
-        kg_pipeline_stream_handler_logger.debug("Leftover after split size: " + std::to_string(leftover.size()));
         kg_pipeline_stream_handler_logger.debug("Pushing chunk " + std::to_string(chunk_idx) + " to dataBuffer");
 
         // Wait and push to dataBuffer safely
@@ -203,7 +174,7 @@ void Pipeline::streamFromHDFSIntoBuffer() {
         kg_pipeline_stream_handler_logger.debug("Waiting to acquire lock for dataBuffer push");
         dataBufferCV.wait(lock, [this] { return dataBuffer.size() < workerList.size() || !isReading; });
 
-        dataBuffer.push(Chunk{to_string(chunk_idx), std::move(full_lines_chunk), read_bytes});
+        dataBuffer.push(Chunk{to_string(chunk_idx), std::move(chunk_text), chunker.takeBytesRead()});
         kg_pipeline_stream_handler_logger.debug(
             "Chunk " + std::to_string(chunk_idx) +
             " pushed to dataBuffer. Current buffer size: " + std::to_string(dataBuffer.size()));
@@ -214,18 +185,6 @@ void Pipeline::streamFromHDFSIntoBuffer() {
         kg_pipeline_stream_handler_logger.debug("Finished processing chunk " + std::to_string(chunk_idx));
     }
 
-    // Push leftover partial line if any (last chunk)
-    if (!leftover.empty()) {
-        chunk_idx++;
-        kg_pipeline_stream_handler_logger.debug("Pushing leftover data to data buffer");
-        std::unique_lock<std::mutex> lock(dataBufferMutex);
-        dataBufferCV.wait(lock, [this] { return dataBuffer.size() < workerList.size() || !isReading; });
-        dataBuffer.push(Chunk{to_string(chunk_idx), std::move(leftover), read_bytes});
-
-        lock.unlock();
-        dataBufferCV.notify_one();
-    }
-
     if (read_bytes < 0) {
         kg_pipeline_stream_handler_logger.error("Error reading from AHDFS file");
     }
@@ -233,15 +192,6 @@ void Pipeline::streamFromHDFSIntoBuffer() {
     hdfsCloseFile(fileSystem, file);
     kg_pipeline_stream_handler_logger.debug("Closed HDFS file: " + filePath);
     isReading = false;
-
-    if (!leftover.empty()) {
-        kg_pipeline_stream_handler_logger.debug("Pushing leftover data again to data buffer after closing file");
-        std::unique_lock<std::mutex> lock(dataBufferMutex);
-        dataBuffer.push(Chunk{to_string(chunk_idx), std::move(leftover), read_bytes});
-
-        lock.unlock();
-        dataBufferCV.notify_all();
-    }
 
     {
         kg_pipeline_stream_handler_logger.debug("Pushing END_OF_STREAM_MARKER to data buffer");
@@ -281,7 +231,7 @@ void Pipeline::streamFromLocalFileIntoBuffer() {
     std::vector<char> buffer(std::stol(chunkSize));
     int64_t bytes_read_so_far = startFromBytes;
     int chunk_idx = 0;
-    std::string leftover;
+    TextChunker chunker(0);
 
     if (startFromBytes > 0) {
         if (startFromBytes >= total_file_size) {
@@ -308,43 +258,20 @@ void Pipeline::streamFromLocalFileIntoBuffer() {
                                                " read: " + std::to_string(read_bytes) + " bytes, " +
                                                "progress: " + std::to_string(percent_read) + "%");
 
-        std::string chunk_text = leftover + std::string(buffer.data(), read_bytes);
-
-        // Handle overlap
-        size_t last_newline = chunk_text.find_last_of(Conts::LOW_LEVEL_CHUNK_SEPERATOR);
-        if (last_newline == std::string::npos) {
-            leftover = chunk_text;
+        const bool isLastBlock = file.peek() == std::ifstream::traits_type::eof();
+        std::string chunk_text = chunker.add(std::string(buffer.data(), read_bytes), isLastBlock);
+        if (chunk_text.empty()) {
             continue;
-        }
-
-        std::string full_lines_chunk = chunk_text.substr(0, last_newline + 1);
-
-        // Overlap handling like HDFS version
-        size_t overlap_start = (full_lines_chunk.size() > OVERLAP_BYTES) ? full_lines_chunk.size() - OVERLAP_BYTES : 0;
-        size_t newline_pos = full_lines_chunk.find(Conts::LOW_LEVEL_CHUNK_SEPERATOR, overlap_start);
-        if (newline_pos != std::string::npos && newline_pos + 1 < full_lines_chunk.size()) {
-            leftover = full_lines_chunk.substr(newline_pos + 1);
-            full_lines_chunk = full_lines_chunk.substr(0, newline_pos + 1);
-        } else {
-            leftover.clear();
         }
 
         // Push chunk to data buffer
         std::unique_lock<std::mutex> lock(dataBufferMutex);
         dataBufferCV.wait(lock, [this] { return dataBuffer.size() < workerList.size() || !isReading; });
-        dataBuffer.push(Chunk{std::to_string(chunk_idx), std::move(full_lines_chunk), read_bytes});
+        dataBuffer.push(Chunk{std::to_string(chunk_idx), std::move(chunk_text), chunker.takeBytesRead()});
         lock.unlock();
         dataBufferCV.notify_all();
 
         chunk_idx++;
-    }
-
-    // Push leftover partial line if any (last chunk)
-    if (!leftover.empty()) {
-        std::unique_lock<std::mutex> lock(dataBufferMutex);
-        dataBuffer.push(Chunk{std::to_string(chunk_idx), std::move(leftover), 0});
-        lock.unlock();
-        dataBufferCV.notify_all();
     }
 
     // Push END_OF_STREAM_MARKER for all workers

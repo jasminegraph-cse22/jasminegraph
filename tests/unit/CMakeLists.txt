@@ -10,6 +10,7 @@ set(SOURCES
         metadb/SQLiteDBInterface_test.cpp
         performancedb/PerformanceSQLiteDBInterface_test.cpp
         kafka/StreamRegistry_test.cpp
+        knowledgegraph/TextChunker_test.cpp
         query/ThreadSafeBuffer_test.cpp
         query/IntraPartitionParallelExecutor_test.cpp)
 

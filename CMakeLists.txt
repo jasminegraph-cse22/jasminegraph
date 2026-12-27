@@ -112,6 +112,7 @@ set(HEADERS globals.h
         src/query/processor/cypher/runtime/Aggregation.h
         src/query/processor/cypher/runtime/AggregationFactory.h
         src/knowledgegraph/construction/Prompt.h
+        src/knowledgegraph/construction/TextChunker.h
         src/knowledgegraph/construction/VLLMTupleStreamer.h
         src/vectorstore/TextEmbedder.h
         src/vectorstore/FaissIndex.h
@@ -240,6 +241,7 @@ set(SOURCES src/backend/JasmineGraphBackend.cpp
         src/query/processor/nlp/semanticbeamsearch/SemanticBeamSearch.cpp
         src/frontend/core/executor/impl/SemanticBeamSearchExecutor.cpp
         src/knowledgegraph/construction/VLLMTupleStreamer.cpp
+        src/knowledgegraph/construction/TextChunker.cpp
         src/knowledgegraph/construction/TupleStreamer.cpp
         src/localstore/incremental/JasmineGraphIncrementalLocalStore.cpp
         src/frontend/core/executor/impl/AgentPlanExecutor.cpp
