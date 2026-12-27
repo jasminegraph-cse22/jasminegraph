@@ -2647,3 +2647,11 @@ std::vector<std::string> Utils::getUniqueLLMRunners(const std::string& hostnameP
     }
     return llmRunnerServers;
 }
+
+std::string Utils::getGraphIDFromFileName(const std::string& fileName) {
+    std::string graphID = fileName.substr(0, fileName.find('_'));
+    if (graphID.size() > 1 && graphID[0] == 'g' && fileName.compare(graphID.size(), 2, "_p") == 0) {
+        graphID.erase(0, 1);  // native store and FAISS files: g{graphID}_p{partitionID}_*
+    }
+    return is_number(graphID) ? graphID : "";
+}

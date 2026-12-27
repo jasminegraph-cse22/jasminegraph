@@ -222,7 +222,9 @@ static void batch_upload_composite_central_command(int connFd, bool* loop_exit_p
 static void upload_rdf_attributes_command(int connFd, bool* loop_exit_p);
 static void upload_rdf_attributes_central_command(int connFd, bool* loop_exit_p);
 static void delete_graph_command(int connFd, bool* loop_exit_p);
-static void delete_graph_fragment_command(int connFd, bool* loop_exit_p);
+static void delete_graph_fragment_command(
+    int connFd, std::map<std::string, JasmineGraphIncrementalLocalStore*>& incrementalLocalStoreMap,
+    bool* loop_exit_p);
 static void duplicate_centralstore_command(int connFd, int serverPort, bool* loop_exit_p);
 static void worker_in_degree_distribution_command(
     int connFd, std::map<std::string, JasmineGraphHashMapLocalStore, std::less<>>& graphDBMapLocalStores,
@@ -405,7 +407,7 @@ void* instanceservicesession(void* dummyPt) {
         } else if (cmd.compare(JasmineGraphInstanceProtocol::DELETE_GRAPH) == 0) {
             delete_graph_command(connFd, &loop_exit);
         } else if (cmd.compare(JasmineGraphInstanceProtocol::DELETE_GRAPH_FRAGMENT) == 0) {
-            delete_graph_fragment_command(connFd, &loop_exit);
+            delete_graph_fragment_command(connFd, incrementalLocalStoreMap, &loop_exit);
         } else if (cmd.compare(JasmineGraphInstanceProtocol::DP_CENTRALSTORE) == 0) {
             duplicate_centralstore_command(connFd, serverPort, &loop_exit);
         } else if (cmd.compare(JasmineGraphInstanceProtocol::WORKER_IN_DEGREE_DISTRIBUTION) == 0) {
@@ -750,6 +752,9 @@ void removeGraphFragments(std::string graphID) {
     string partitionFilePath =
         Utils::getJasmineGraphProperty("org.jasminegraph.server.instance.datafolder") + "/" + graphID + "_*";
     Utils::deleteDirectory(partitionFilePath);
+    // Native store and FAISS files of every partition. Keep the "_p", so that graph 1 does not match graph 10.
+    Utils::deleteAllMatchingFiles(Utils::getJasmineGraphProperty("org.jasminegraph.server.instance.datafolder") +
+                                  "/g" + graphID + "_p");
 }
 
 void writeCatalogRecord(string record) {
@@ -2595,7 +2600,24 @@ static void delete_graph_command(int connFd, bool* loop_exit_p) {
     instance_logger.info("Sent : " + JasmineGraphInstanceProtocol::OK);
 }
 
-static void delete_graph_fragment_command(int connFd, bool* loop_exit_p) {
+/** Forgets the stores and vector indexes of a graph that this process keeps in memory, so that a new graph with the
+ * same ID does not continue them. They are not freed: a running query may still use them, and closing a store would
+ * write its files again.
+ */
+static void forgetGraphStores(const std::string& graphID,
+                              std::map<std::string, JasmineGraphIncrementalLocalStore*>& incrementalLocalStoreMap) {
+    const std::string keyPrefix = graphID + "_";
+    auto it = incrementalLocalStoreMap.lower_bound(keyPrefix);
+    while (it != incrementalLocalStoreMap.end() && it->first.rfind(keyPrefix, 0) == 0) {
+        it = incrementalLocalStoreMap.erase(it);
+    }
+    FaissIndex::dropInstances(Utils::getJasmineGraphProperty("org.jasminegraph.server.instance.datafolder") + "/g" +
+                              graphID + "_p");
+}
+
+static void delete_graph_fragment_command(
+    int connFd, std::map<std::string, JasmineGraphIncrementalLocalStore*>& incrementalLocalStoreMap,
+    bool* loop_exit_p) {
     if (!Utils::send_str_wrapper(connFd, JasmineGraphInstanceProtocol::OK)) {
         *loop_exit_p = true;
         return;
@@ -2605,6 +2627,7 @@ static void delete_graph_fragment_command(int connFd, bool* loop_exit_p) {
     char data[DATA_BUFFER_SIZE];
     string graphID = Utils::read_str_trim_wrapper(connFd, data, INSTANCE_DATA_LENGTH);
     instance_logger.info("Received Graph ID: " + graphID);
+    forgetGraphStores(graphID, incrementalLocalStoreMap);
     // Method call for graph fragment deletion
     removeGraphFragments(graphID);
     deleteTemporalSnapshotFilesForGraph(graphID);
@@ -5496,8 +5519,7 @@ static void initiate_fragment_resolution_command(int connFd, bool* loop_exit_p) 
 
     std::vector<std::string> graphIDsFromFileSystem;
     for (std::vector<string>::iterator x = listOfFiles.begin(); x != listOfFiles.end(); ++x) {
-        string graphID = x->substr(0, x->find_first_of("_"));
-        graphIDsFromFileSystem.push_back(graphID);
+        graphIDsFromFileSystem.push_back(Utils::getGraphIDFromFileName(*x));
     }
 
     std::vector<string> notInGraphIDList;

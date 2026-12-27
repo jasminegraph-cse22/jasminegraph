@@ -780,33 +780,24 @@ void JasmineGraphServer::resolveOperationalGraphs() {
  */
 void JasmineGraphServer::deleteNON_OPERATIONALGraphFragment(int graphID) {
     server_logger.info("Deleting non-operational fragment " + to_string(graphID));
-    int count = 0;
-    // Define threads for each host
-    std::thread *deleteThreads = new std::thread[getWorkerCount()];
-    std::vector<JasmineGraphServer::worker> *workerListAll;
-    if (jasminegraph_profile == PROFILE_K8S) {
-        workerListAll = &(K8sWorkerController::workerList);
-    } else {
-        workerListAll = &hostWorkerList;
-    }
-    // Iterate through all hosts
-    for (auto it = (*workerListAll).begin(); it != (*workerListAll).end(); it++) {
-        // Fetch hostname and port
-        const string &hostname = it->hostname;
-        int port = it->port;
-        // Initialize threads for host
-        // Each thread runs the service to remove the given graph ID fragments in their datafolders
-        deleteThreads[count++] =
-            std::thread(removeFragmentThroughService, hostname, port, to_string(graphID), this->masterHost);
-    }
-    sleep(1);
-
-    for (int threadCount = 0; threadCount < count; threadCount++) {
-        if (deleteThreads[threadCount].joinable()) {
-            deleteThreads[threadCount].join();
-        }
-    }
+    removeGraphFromWorkers(to_string(graphID), this->masterHost);
     server_logger.info("Deleted graph fragments of graph ID " + to_string(graphID));
+}
+
+void JasmineGraphServer::removeGraphFromWorkers(const std::string &graphID, const std::string &masterIP) {
+    const auto &workers = jasminegraph_profile == PROFILE_K8S ? K8sWorkerController::workerList : hostWorkerList;
+    std::vector<std::thread> deleteThreads;
+    for (const auto &worker : workers) {
+        deleteThreads.emplace_back([&worker, &graphID, &masterIP]() {
+            if (!removeFragmentThroughService(worker.hostname, worker.port, graphID, masterIP)) {
+                server_logger.warn("Could not remove the data of graph " + graphID + " from worker " +
+                                   worker.hostname + ":" + to_string(worker.port));
+            }
+        });
+    }
+    for (auto &deleteThread : deleteThreads) {
+        deleteThread.join();
+    }
 }
 
 void JasmineGraphServer::shutdown_workers() {
@@ -1345,6 +1336,8 @@ void JasmineGraphServer::removeGraph(vector<pair<string, string>> hostHasPartiti
         server_logger.info("Thread " + to_string(threadCount) + " joined");
     }
     delete[] deleteThreads;
+    // Knowledge graphs have no worker_has_partition rows, and workers also keep graph stores in memory
+    removeGraphFromWorkers(graphID, masterIP);
 }
 
 /** Used to delete graph fragments of a given graph ID for a particular host running at a particular port
@@ -1354,7 +1347,8 @@ void JasmineGraphServer::removeGraph(vector<pair<string, string>> hostHasPartiti
  *  @param graphID ID of graph fragments to be deleted
  *  @param masterIP IP of master node
  */
-static bool initWorkerSession(string host, int port, const string &masterIP, int &sockfd, char *data) {
+static bool initWorkerSession(string host, int port, const string &masterIP, int &sockfd, char *data,
+                              bool handshake = true) {
     sockfd = socket(AF_INET, SOCK_STREAM, 0);
     if (sockfd < 0) {
         server_logger.error("Cannot create socket");
@@ -1386,7 +1380,7 @@ static bool initWorkerSession(string host, int port, const string &masterIP, int
         return false;
     }
 
-    if (!Utils::performHandshake(sockfd, data, FED_DATA_LENGTH, masterIP)) {
+    if (handshake && !Utils::performHandshake(sockfd, data, FED_DATA_LENGTH, masterIP)) {
         Utils::send_str_wrapper(sockfd, JasmineGraphInstanceProtocol::CLOSE);
         close(sockfd);
         return false;
@@ -1401,14 +1395,14 @@ static bool removeFragmentThroughService(const string &host, int port, const str
     int sockfd;
     char data[FED_DATA_LENGTH + 1];
 
-    if (!initWorkerSession(host, port, masterIP, sockfd, data)) {
+    // Without a handshake the worker serves the command in its main process, which holds the graph stores in memory
+    if (!initWorkerSession(host, port, masterIP, sockfd, data, false)) {
         return false;
     }
 
     if (!Utils::sendExpectResponse(sockfd, data, INSTANCE_DATA_LENGTH,
                                    JasmineGraphInstanceProtocol::DELETE_GRAPH_FRAGMENT,
                                    JasmineGraphInstanceProtocol::OK)) {
-        Utils::send_str_wrapper(sockfd, JasmineGraphInstanceProtocol::CLOSE);
         close(sockfd);
         return false;
     }

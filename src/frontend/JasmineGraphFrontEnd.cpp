@@ -5343,6 +5343,10 @@ bool JasmineGraphFrontEnd::constructKGStreamHDFSCommand(std::string masterIP, in
 
         newGraphID = sqlite->runInsert(insertQuery);
     }
+    if (!graphExits) {
+        // The ID may have belonged to an older graph whose data is still on the workers
+        JasmineGraphServer::removeGraphFromWorkers(std::to_string(newGraphID), masterIP);
+    }
     JasmineGraphServer::worker designatedWorker = JasmineGraphServer::getDesignatedWorker();
     auto stopFlag = std::make_shared<std::atomic<bool>>(false);
     {
@@ -5646,6 +5650,8 @@ static void stop_stream_kafka_command(int connFd, const std::string &topicName, 
             newGraphID = sqlite->runInsert(insertQuery);
             frontend_logger.info("Created new graph ID: " +
                                  std::to_string(newGraphID));
+            // The ID may have belonged to an older graph whose data is still on the workers
+            JasmineGraphServer::removeGraphFromWorkers(std::to_string(newGraphID), masterIP);
         }
 
         /* =========================

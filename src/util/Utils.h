@@ -231,6 +231,8 @@ class Utils {
   /** Expands a comma separated runner list to one URL per parallel stream. */
   static std::vector<std::string> expandLLMRunners(const std::string& runnerList);
   static std::vector<std::string> getUniqueLLMRunners(const std::string& hostnamePortS);
+  /** Graph ID of a {graphID}_* or g{graphID}_p* data file, or "" if the file does not belong to a graph. */
+  static std::string getGraphIDFromFileName(const std::string& fileName);
   static bool sendIntExpectResponse(int sockfd, char* data, size_t data_length, int value, std::string expectMsg);
 
   static bool sendFileChunkToWorker(std::string host, int port, int dataPort, std::string filePath,

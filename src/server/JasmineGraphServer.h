@@ -100,6 +100,9 @@ class JasmineGraphServer {
     static void removeGraph(std::vector<std::pair<std::string, std::string>> hostHasPartition, std::string graphID,
                             std::string masterIP);
 
+    /** Deletes everything that the workers hold for a graph: its files in the data folder and its stores in memory. */
+    static void removeGraphFromWorkers(const std::string &graphID, const std::string &masterIP);
+
     void assignPartitionsToWorkers(int numberOfWorkers);
 
     static void copyCentralStoreToAggregateLocation(std::string filePath);

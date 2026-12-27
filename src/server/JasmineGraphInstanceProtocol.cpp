@@ -147,5 +147,5 @@ const string JasmineGraphInstanceProtocol::SEND_EDGES_TO_HDFS = "send-edges-to-h
 
 const vector<string> JasmineGraphInstanceProtocol::MULT_THREADED_CMDS = {JasmineGraphInstanceProtocol::
     HDFS_LOCAL_STREAM_START, JasmineGraphInstanceProtocol::SEMANTIC_BEAM_SEARCH,
-    JasmineGraphInstanceProtocol::QUERY_START
+    JasmineGraphInstanceProtocol::QUERY_START, JasmineGraphInstanceProtocol::DELETE_GRAPH_FRAGMENT
 };

@@ -79,3 +79,12 @@ TEST(UtilsTest, TestExpandLLMRunners) {
     ASSERT_EQ(Utils::getUniqueLLMRunners("http://a:1234:2,http://b:1234,http://A:1234"), servers);
     ASSERT_TRUE(Utils::getUniqueLLMRunners(" ").empty());
 }
+
+TEST(UtilsTest, TestGetGraphIDFromFileName) {
+    ASSERT_EQ(Utils::getGraphIDFromFileName("7_centralstore_0"), "7");
+    ASSERT_EQ(Utils::getGraphIDFromFileName("g12_p0_nodes.db"), "12");
+    ASSERT_EQ(Utils::getGraphIDFromFileName("g12_p1_faiss.index.map"), "12");
+    ASSERT_EQ(Utils::getGraphIDFromFileName("g12_notes.txt"), "");
+    ASSERT_EQ(Utils::getGraphIDFromFileName("graph1_part0_nodes.dict"), "");
+    ASSERT_EQ(Utils::getGraphIDFromFileName("catalog.txt"), "");
+}

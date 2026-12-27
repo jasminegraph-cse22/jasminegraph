@@ -44,6 +44,19 @@ FaissIndex* FaissIndex::getInstance(int embeddingDim,
     instances.emplace(filepath, index);
     return index;
 }
+
+void FaissIndex::dropInstances(const std::string& pathPrefix) {
+    std::lock_guard<std::mutex> lock(instancesMutex);
+    for (auto it = instances.begin(); it != instances.end();) {
+        if (it->first.rfind(pathPrefix, 0) == 0) {
+            (void)it->second.release();  // a running query may still use it, and its destructor writes the file again
+            it = instances.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
 FaissIndex::FaissIndex(int embeddingDim, const std::string& filepath)
     : dim(embeddingDim), filePath(filepath) {
   load(filepath);
