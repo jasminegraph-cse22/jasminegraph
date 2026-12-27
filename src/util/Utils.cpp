@@ -2602,60 +2602,48 @@ std::string Utils::normalizeURL(const std::string& server, const std::string& pa
 
 
 
+std::pair<std::string, int> Utils::parseLLMRunner(const std::string& address) {
+    const size_t MAX_COUNT_DIGITS = 3;  // a longer number is a port, not a stream count
+    const std::string runner = trim_copy(address);
+    const size_t schemePos = runner.find("://");
+    const size_t hostPos = (schemePos == std::string::npos) ? 0 : schemePos + 3;
+    const size_t lastColon = runner.rfind(':');
+    if (lastColon == std::string::npos || lastColon < hostPos) {
+        return {runner, 1};
+    }
+
+    const std::string lastPart = runner.substr(lastColon + 1);
+    const bool isCount = is_number(lastPart) && lastPart.size() <= MAX_COUNT_DIGITS;
+    const bool hasPort = runner.find(':', hostPos) != lastColon;
+    const bool isHttps = runner.rfind("https://", 0) == 0;
+    // host:port:N always ends in a count. With a single number, only https (default port) reads it as a count.
+    if (!hasPort && !(isHttps && isCount)) {
+        return {runner, 1};
+    }
+    return {runner.substr(0, lastColon), isCount ? std::max(1, std::stoi(lastPart)) : 1};
+}
+
+std::vector<std::string> Utils::expandLLMRunners(const std::string& runnerList) {
+    std::vector<std::string> streams;
+    for (const std::string& entry : split(runnerList, ',')) {
+        const auto [baseURL, count] = parseLLMRunner(entry);
+        if (!baseURL.empty()) {
+            streams.insert(streams.end(), count, baseURL);
+        }
+    }
+    return streams;
+}
+
 std::vector<std::string> Utils::getUniqueLLMRunners(const std::string& hostnamePortS) {
     std::vector<std::string> llmRunnerServers;
     std::unordered_set<std::string> seen;
-    std::stringstream ss(hostnamePortS);
-    std::string token;
-
-    while (std::getline(ss, token, ',')) {
-        // Trim spaces
-        token.erase(0, token.find_first_not_of(" \t\r\n"));
-        token.erase(token.find_last_not_of(" \t\r\n") + 1);
-        if (token.empty())
-            continue;
-
-        // ===== Special rule for HTTPS =====
-        if (token.rfind("https://", 0) == 0) {  // starts with https://
-            size_t lastColon = token.rfind(':');
-
-            // Make sure this colon is AFTER the scheme (not the one in https://)
-            if (lastColon != std::string::npos && lastColon > token.find("://") + 2) {
-                token = token.substr(0, lastColon);
-                util_logger.debug("HTTPS rule applied, stripped to: " + token);
-            }
-        } else {
-            // ===== Count colons ignoring the scheme =====
-            size_t schemePos = token.find("://");
-            size_t startPos = (schemePos == std::string::npos) ? 0 : schemePos + 3;
-
-            size_t colonCount = 0;
-            for (size_t i = startPos; i < token.size(); ++i) {
-                if (token[i] == ':')
-                    ++colonCount;
-            }
-            util_logger.debug("ColonCount: " + std::to_string(colonCount));
-            // ===== Apply your rules =====
-            if (colonCount == 2) {
-                // Remove rightmost colon and part after it
-                size_t lastColon = token.rfind(':');
-                if (lastColon != std::string::npos) {
-                    token = token.substr(0, lastColon);
-                }
-            }
-        }
-        util_logger.info("Token: " + token);
-        // If colonCount == 2 → skip (do nothing)
-
+    for (const std::string& baseURL : expandLLMRunners(hostnamePortS)) {
         // Convert to lowercase for deduplication
-        std::string key = token;
+        std::string key = baseURL;
         std::transform(key.begin(), key.end(), key.begin(), ::tolower);
-
-        if (seen.find(key) == seen.end()) {
-            seen.insert(key);
-            llmRunnerServers.push_back(token);
+        if (seen.insert(key).second) {
+            llmRunnerServers.push_back(baseURL);
         }
     }
-
     return llmRunnerServers;
 }

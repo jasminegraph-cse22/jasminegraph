@@ -3193,6 +3193,14 @@ static void agent_plan_command(std::string masterIP, int connFd, vector<DataPubl
 
     // ---------------Verify Model------------
     vector<std::string> llmServers = Utils::getUniqueLLMRunners(llmRunner);
+    if (llmServers.empty()) {
+        frontend_logger.error("No LLM runner address given");
+        std::string msg = "Invalid LLM runner address.";
+        write(connFd, msg.c_str(), msg.length());
+        write(connFd, Conts::CARRIAGE_RETURN_NEW_LINE.c_str(), Conts::CARRIAGE_RETURN_NEW_LINE.size());
+        *loop_exit = true;
+        return;
+    }
 
     for (auto llmServer : llmServers) {
         std::string url;
@@ -3276,7 +3284,8 @@ static void agent_plan_command(std::string masterIP, int connFd, vector<DataPubl
 
     jobDetails.addParameter("query", queryString);
     jobDetails.addParameter(Conts::PARAM_KEYS::GRAPH_ID, graphIdResponse);
-    jobDetails.addParameter("llm_runner", llmRunner);
+    // The agent uses a single runner and needs its plain URL, without the ":N" stream count
+    jobDetails.addParameter("llm_runner", llmServers.front());
     jobDetails.addParameter("llm_engine", inferenceEngine);
     jobDetails.addParameter("llm_model", llmModel);
     jobDetails.addParameter(Conts::PARAM_KEYS::CATEGORY, Conts::SLA_CATEGORY::LATENCY);

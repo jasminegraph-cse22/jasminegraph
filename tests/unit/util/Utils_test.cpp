@@ -60,3 +60,22 @@ TEST(UtilsTest, TestGetJsonStringFromYamlFile) {
     std::string actual = Utils::getJsonStringFromYamlFile(TEST_RESOURCE_DIR "sample.yaml");
     ASSERT_EQ(actual, expected);
 }
+
+TEST(UtilsTest, TestParseLLMRunner) {
+    using Runner = std::pair<std::string, int>;
+    ASSERT_EQ(Utils::parseLLMRunner("http://ollama:11434"), Runner("http://ollama:11434", 1));
+    ASSERT_EQ(Utils::parseLLMRunner(" http://ollama:11434:4\r\n"), Runner("http://ollama:11434", 4));
+    ASSERT_EQ(Utils::parseLLMRunner("ollama:11434:2"), Runner("ollama:11434", 2));
+    ASSERT_EQ(Utils::parseLLMRunner("http://ollama"), Runner("http://ollama", 1));
+    ASSERT_EQ(Utils::parseLLMRunner("https://llm.example.com:3"), Runner("https://llm.example.com", 3));
+    ASSERT_EQ(Utils::parseLLMRunner("https://llm.example.com:8443"), Runner("https://llm.example.com:8443", 1));
+    ASSERT_EQ(Utils::parseLLMRunner("https://llm.example.com:8443:2"), Runner("https://llm.example.com:8443", 2));
+}
+
+TEST(UtilsTest, TestExpandLLMRunners) {
+    std::vector<std::string> streams = {"http://a:1234", "http://a:1234", "http://b:1234"};
+    ASSERT_EQ(Utils::expandLLMRunners("http://a:1234:2, http://b:1234,"), streams);
+    std::vector<std::string> servers = {"http://a:1234", "http://b:1234"};
+    ASSERT_EQ(Utils::getUniqueLLMRunners("http://a:1234:2,http://b:1234,http://A:1234"), servers);
+    ASSERT_TRUE(Utils::getUniqueLLMRunners(" ").empty());
+}

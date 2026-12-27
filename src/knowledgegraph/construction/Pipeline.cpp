@@ -948,35 +948,7 @@ bool Pipeline::streamGraphToDesignatedWorker(std::string host, int port, std::st
     };
 
 
-    std::vector<std::string> llmRunnerSockets;
-    std::stringstream ss(hostNamePort);
-    std::string entry;
-
-    while (std::getline(ss, entry, ',')) {
-        entry.erase(0, entry.find_first_not_of(" \t\r\n"));
-        entry.erase(entry.find_last_not_of(" \t\r\n") + 1);
-        if (entry.empty()) continue;
-
-        size_t lastColon = entry.rfind(':');
-        if (lastColon == std::string::npos) {
-            continue;
-        }
-
-        std::string lastPart = entry.substr(lastColon + 1);
-
-        bool isNumber = !lastPart.empty() &&
-                        std::all_of(lastPart.begin(), lastPart.end(), ::isdigit);
-
-        if (!isNumber) {
-            continue;
-        }
-
-        int count = std::stoi(lastPart);
-        std::string baseURL = entry.substr(0, lastColon);
-        for (int i = 0; i < count; i++) {
-            llmRunnerSockets.push_back(baseURL);
-        }
-    }
+    std::vector<std::string> llmRunnerSockets = Utils::expandLLMRunners(hostNamePort);
 
 
     const std::string chunksPerBatch = std::to_string(llmRunnerSockets.size());
@@ -1311,42 +1283,7 @@ bool Pipeline::streamLocalGraphToDesignatedWorker(std::string host, int port, in
     };
 
 
-    std::vector<std::string> llmRunnerSockets;
-    std::stringstream ss(hostNamePort);
-    std::string entry;
-
-    while (std::getline(ss, entry, ',')) {
-        // Trim spaces
-        entry.erase(0, entry.find_first_not_of(" \t\r\n"));
-        entry.erase(entry.find_last_not_of(" \t\r\n") + 1);
-        if (entry.empty()) continue;
-
-        // Find last colon
-        size_t lastColon = entry.rfind(':');
-        if (lastColon == std::string::npos) {
-            continue;
-        }
-
-        std::string lastPart = entry.substr(lastColon + 1);
-
-        // Check if last part is numeric (chunk count)
-        bool isNumber = !lastPart.empty() &&
-                        std::all_of(lastPart.begin(), lastPart.end(), ::isdigit);
-
-        if (!isNumber) {
-            continue;
-        }
-
-        int count = std::stoi(lastPart);
-
-        // Base URL without the chunk count
-        std::string baseURL = entry.substr(0, lastColon);
-
-        // Replicate 'count' times
-        for (int i = 0; i < count; i++) {
-            llmRunnerSockets.push_back(baseURL);
-        }
-    }
+    std::vector<std::string> llmRunnerSockets = Utils::expandLLMRunners(hostNamePort);
 
 
     const std::string chunksPerBatch = std::to_string(llmRunnerSockets.size());

@@ -226,6 +226,10 @@ class Utils {
   static float cosineSimilarity(const std::vector<float>& a, const std::vector<float>& b);
   static string canonicalize(const std::string& input);
   static std::string normalizeURL(const std::string& server, const std::string& path);
+  /** Splits an LLM runner address "host[:port][:N]" into its URL and N, the number of parallel streams (default 1). */
+  static std::pair<std::string, int> parseLLMRunner(const std::string& address);
+  /** Expands a comma separated runner list to one URL per parallel stream. */
+  static std::vector<std::string> expandLLMRunners(const std::string& runnerList);
   static std::vector<std::string> getUniqueLLMRunners(const std::string& hostnamePortS);
   static bool sendIntExpectResponse(int sockfd, char* data, size_t data_length, int value, std::string expectMsg);
 
