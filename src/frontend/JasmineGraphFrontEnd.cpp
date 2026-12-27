@@ -2470,23 +2470,12 @@ static TemporalTriangleResult countHistoryTrianglesDistributed(SQLiteDBInterface
 
     return result;
 }
-void* frontendservicesesion(void* dummyPt) {
-    frontendservicesessionargs* sessionargs = (frontendservicesessionargs*)dummyPt;
-    std::string masterIP = sessionargs->masterIP;
-    int connFd = sessionargs->connFd;
-    SQLiteDBInterface* sqlite = sessionargs->sqlite;
-    PerformanceSQLiteDBInterface* perfSqlite = sessionargs->perfSqlite;
-    JobScheduler* jobScheduler = sessionargs->jobScheduler;
-    delete sessionargs;
 
-    if (JasmineGraphFrontEndCommon::checkServerBusy(&currentFESession, connFd)) {
-        frontend_logger.error("Server is busy");
-        return nullptr;
-    }
-
+/** Reads and runs the commands of one client until the session ends. The caller owns and joins the stream thread. */
+static void runSessionCommands(const std::string& masterIP, int connFd, SQLiteDBInterface* sqlite,
+                               PerformanceSQLiteDBInterface* perfSqlite, JobScheduler* jobScheduler,
+                               thread& input_stream_handler) {
     std::string data(FRONTEND_DATA_LENGTH + 1, '\0');
-    //  Initiate Thread
-    thread input_stream_handler;
     //  Initiate kafka consumer parameters
     std::string partitionCount = Utils::getJasmineGraphProperty("org.jasminegraph.server.npartitions");
     int numberOfPartitions = std::stoi(partitionCount);
@@ -2672,6 +2661,32 @@ void* frontendservicesesion(void* dummyPt) {
                 continue;
             }
         }
+    }
+}
+
+void* frontendservicesesion(void* dummyPt) {
+    frontendservicesessionargs* sessionargs = (frontendservicesessionargs*)dummyPt;
+    std::string masterIP = sessionargs->masterIP;
+    int connFd = sessionargs->connFd;
+    SQLiteDBInterface* sqlite = sessionargs->sqlite;
+    PerformanceSQLiteDBInterface* perfSqlite = sessionargs->perfSqlite;
+    JobScheduler* jobScheduler = sessionargs->jobScheduler;
+    delete sessionargs;
+
+    if (JasmineGraphFrontEndCommon::checkServerBusy(&currentFESession, connFd)) {
+        frontend_logger.error("Server is busy");
+        return nullptr;
+    }
+
+    //  Initiate Thread
+    thread input_stream_handler;
+    try {
+        runSessionCommands(masterIP, connFd, sqlite, perfSqlite, jobScheduler, input_stream_handler);
+    } catch (const std::exception& e) {
+        // An exception that leaves this thread would abort the whole master, so end only this session.
+        frontend_logger.error("Command failed, closing the session: " + std::string(e.what()));
+        const std::string msg = "The command failed. Closing the session." + Conts::CARRIAGE_RETURN_NEW_LINE;
+        send(connFd, msg.c_str(), msg.length(), MSG_NOSIGNAL);  // no SIGPIPE if the client has already left
     }
     if (input_stream_handler.joinable()) {
         input_stream_handler.join();
@@ -6043,6 +6058,16 @@ static void kafka_topics_command(int connFd, SQLiteDBInterface *sqlite, bool *lo
 
         static void stop_strian_command(int connFd, bool* strian_exit) { *strian_exit = true; }
 
+        /** Reads a count column of a graph. It is empty until a knowledge graph reports its first counts. */
+        static std::string readGraphCount(SQLiteDBInterface* sqlite, const std::string& graphId,
+                                          const std::string& column) {
+            auto output = sqlite->runSelect("SELECT " + column + " FROM graph WHERE idgraph=" + graphId);
+            if (output.empty() || !Utils::is_number(output[0][0].second)) {
+                return "The count is not available yet. The graph is still being constructed.";
+            }
+            return output[0][0].second;
+        }
+
         static void vertex_count_command(int connFd, SQLiteDBInterface* sqlite, bool* loop_exit_p) {
             int result_wr = write(connFd, GRAPHID_SEND.c_str(), GRAPHID_SEND.size());
             if (result_wr < 0) {
@@ -6071,7 +6096,7 @@ static void kafka_topics_command(int connFd, SQLiteDBInterface *sqlite, bool *lo
 
             if (!JasmineGraphFrontEndCommon::graphExistsByID(graphId, sqlite)) {
                 string error_message = "The specified graph id does not exist";
-                result_wr = write(connFd, error_message.c_str(), FRONTEND_COMMAND_LENGTH);
+                result_wr = write(connFd, error_message.c_str(), error_message.length());
                 if (result_wr < 0) {
                     frontend_logger.error("Error writing to socket");
                     *loop_exit_p = true;
@@ -6084,13 +6109,9 @@ static void kafka_topics_command(int connFd, SQLiteDBInterface *sqlite, bool *lo
                     *loop_exit_p = true;
                 }
             } else {
-                string sqlStatement = "SELECT vertexcount from graph where idgraph=" + graphId;
-
-                std::vector<vector<pair<string, string>>> output = sqlite->runSelect(sqlStatement);
-
-                int vertexCount = std::stoi(output[0][0].second);
-                frontend_logger.info("Vertex Count: " + to_string(vertexCount));
-                result_wr = write(connFd, to_string(vertexCount).c_str(), to_string(vertexCount).length());
+                string vertexCount = readGraphCount(sqlite, graphId, "vertexcount");
+                frontend_logger.info("Vertex Count: " + vertexCount);
+                result_wr = write(connFd, vertexCount.c_str(), vertexCount.length());
                 if (result_wr < 0) {
                     frontend_logger.error("Error writing to socket");
                     *loop_exit_p = true;
@@ -6133,7 +6154,7 @@ static void kafka_topics_command(int connFd, SQLiteDBInterface *sqlite, bool *lo
 
             if (!JasmineGraphFrontEndCommon::graphExistsByID(graph_id, sqlite)) {
                 string error_message = "The specified graph id does not exist";
-                result_wr = write(connFd, error_message.c_str(), FRONTEND_COMMAND_LENGTH);
+                result_wr = write(connFd, error_message.c_str(), error_message.length());
                 if (result_wr < 0) {
                     frontend_logger.error("Error writing to socket");
                     *loop_exit_p = true;
@@ -6146,13 +6167,9 @@ static void kafka_topics_command(int connFd, SQLiteDBInterface *sqlite, bool *lo
                     *loop_exit_p = true;
                 }
             } else {
-                string sqlStatement = "SELECT edgecount from graph where idgraph=" + graph_id;
-
-                std::vector<vector<pair<string, string>>> output = sqlite->runSelect(sqlStatement);
-
-                int edgeCount = std::stoi(output[0][0].second);
-                frontend_logger.info("Edge Count: " + to_string(edgeCount));
-                result_wr = write(connFd, to_string(edgeCount).c_str(), to_string(edgeCount).length());
+                string edgeCount = readGraphCount(sqlite, graph_id, "edgecount");
+                frontend_logger.info("Edge Count: " + edgeCount);
+                result_wr = write(connFd, edgeCount.c_str(), edgeCount.length());
                 if (result_wr < 0) {
                     frontend_logger.error("Error writing to socket");
                     *loop_exit_p = true;

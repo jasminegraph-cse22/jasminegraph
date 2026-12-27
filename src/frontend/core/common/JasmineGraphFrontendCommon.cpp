@@ -118,7 +118,7 @@ bool JasmineGraphFrontEndCommon::graphExists(string path, SQLiteDBInterface *sql
 bool JasmineGraphFrontEndCommon::graphExistsByID(string id, SQLiteDBInterface *sqlite) {
     string stmt = "SELECT COUNT( * ) FROM graph WHERE idgraph = " + id;
     std::vector<vector<pair<string, string>>> v = sqlite->runSelect(stmt);
-    return (std::stoi(v[0][0].second) != 0);
+    return !v.empty() && std::stoi(v[0][0].second) != 0;  // empty if the id is not a number
 }
 
 /**
