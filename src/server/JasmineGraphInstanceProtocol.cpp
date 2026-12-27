@@ -115,6 +115,7 @@ const string JasmineGraphInstanceProtocol::INITIATE_LOCAL_STREAMING_KG_CONSTRUCT
 const string JasmineGraphInstanceProtocol::INITIATE_STREAMING_TUPLE_CONSTRUCTION =
     "initiate-streaming-tuple-extraction";
 const string JasmineGraphInstanceProtocol::SEMANTIC_BEAM_SEARCH = "initiate-semantic-beam-search";
+const string JasmineGraphInstanceProtocol::TEMPORAL_RETRIEVE = "initiate-temporal-retrieve";
 const string  JasmineGraphInstanceProtocol::CHUNK_STREAM_END = "chunk-stream-end";
 const string  JasmineGraphInstanceProtocol::EXPAND_NODE_BATCH = "semantic_beam_search_expand";
 const string JasmineGraphInstanceProtocol::AGENT_PLAN = "initiate-agent-plan";
@@ -147,5 +148,5 @@ const string JasmineGraphInstanceProtocol::SEND_EDGES_TO_HDFS = "send-edges-to-h
 
 const vector<string> JasmineGraphInstanceProtocol::MULT_THREADED_CMDS = {JasmineGraphInstanceProtocol::
     HDFS_LOCAL_STREAM_START, JasmineGraphInstanceProtocol::SEMANTIC_BEAM_SEARCH,
-    JasmineGraphInstanceProtocol::QUERY_START
+    JasmineGraphInstanceProtocol::QUERY_START, JasmineGraphInstanceProtocol::TEMPORAL_RETRIEVE
 };

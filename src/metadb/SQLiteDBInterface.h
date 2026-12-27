@@ -28,6 +28,10 @@ class SQLiteDBInterface : public DBInterface {
     int init() override;
 
     SQLiteDBInterface();
+
+ private:
+    /** Adds the graph columns ddl/metadb.sql gained after a metadb was created (ALTER TABLE ADD COLUMN). */
+    void addMissingGraphColumns();
 };
 
 #endif  // JASMINEGRAPH_SQLITEDBINTERFACE_H

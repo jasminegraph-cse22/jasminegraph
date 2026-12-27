@@ -11,7 +11,14 @@ set(SOURCES
         performancedb/PerformanceSQLiteDBInterface_test.cpp
         kafka/StreamRegistry_test.cpp
         query/ThreadSafeBuffer_test.cpp
-        query/IntraPartitionParallelExecutor_test.cpp)
+        query/IntraPartitionParallelExecutor_test.cpp
+        temporalrag/TemporalDate_test.cpp
+        temporalrag/TemporalCommon_test.cpp
+        temporalrag/TemporalExtraction_test.cpp
+        temporalrag/TemporalQuery_test.cpp
+        temporalrag/TemporalAnswer_test.cpp
+        temporalrag/TemporalPlan_test.cpp
+        temporalrag/TemporalUpdate_test.cpp)
 
 add_executable(${PROJECT_NAME} ${SOURCES})
 target_link_libraries(${PROJECT_NAME} gtest gtest_main JasmineGraphLib)

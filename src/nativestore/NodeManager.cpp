@@ -16,6 +16,7 @@ limitations under the License.
 #include <sys/stat.h>
 
 #include <exception>
+#include <memory>
 #include <mutex>
 
 #include "../util/Utils.h"
@@ -621,16 +622,17 @@ std::map<long, std::unordered_set<long>> NodeManager::getAdjacencyList(bool isLo
          newRelationCount = dbSize(dbPrefix + "_central_relations.db") / relationBlockSize - 1;
     }
 
-    RelationBlock* relationBlock;
-
     for (int i = 1; i <=  newRelationCount ; i++) {
-        if (isLocal) {
-            relationBlock = RelationBlock::getLocalRelation(i * relationBlockSize);
-        } else {
-            relationBlock = RelationBlock::getCentralRelation(i * relationBlockSize);
-        }
-        long src = std::stol(relationBlock->getSource()->id);
-        long dest = std::stol(relationBlock->getDestination()->id);
+        // The relation block owns the node blocks its getters load; deleting it frees them too.
+        std::unique_ptr<RelationBlock> relationBlock(isLocal
+                                                         ? RelationBlock::getLocalRelation(i * relationBlockSize)
+                                                         : RelationBlock::getCentralRelation(i * relationBlockSize));
+        if (!relationBlock) continue;
+        NodeBlock* source = relationBlock->getSource();
+        NodeBlock* destination = relationBlock->getDestination();
+        if (!source || !destination) continue;
+        long src = std::stol(source->id);
+        long dest = std::stol(destination->id);
 
         // Insert into adjacency list
         adjacencyList[src].insert(dest);
@@ -658,6 +660,10 @@ std::map<long, long> NodeManager::getDistributionMap() {
 void NodeManager::close() {
     this->persistNodeIndex();
     this->persistEdgeIndex();
+    closeThreadFiles();
+}
+
+void NodeManager::closeThreadFiles() {
     if (MetaPropertyLink::metaPropertiesDB) {
         MetaPropertyLink::metaPropertiesDB->flush();
         MetaPropertyLink::metaPropertiesDB->close();

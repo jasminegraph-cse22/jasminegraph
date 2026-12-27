@@ -123,14 +123,20 @@ json Planner::buildSemanticBeamSearchPlan(const std::string& query) {
     }
 
     try {
-        json cleanPlan = json::parse(llmResponse);
+        // Models often wrap the JSON in a ```json fence or a sentence: parse from the first '{' to the last '}'.
+        const size_t open = llmResponse.find('{');
+        const size_t close = llmResponse.rfind('}');
+        json cleanPlan = (open != std::string::npos && close != std::string::npos && close > open)
+                             ? json::parse(llmResponse.substr(open, close - open + 1))
+                             : json::parse(llmResponse);
         planner_logger.info("Generated Semantic Plan: " + cleanPlan.dump());
         return cleanPlan;
     } catch (...) {
         planner_logger.error("LLM output not valid JSON, returning fallback plan.");
         json fallback;
+        // The user's question, not the planner prompt (which would be searched as if it were the question).
         fallback["objectives"] =
-            json::array({{{"id", "obj1"}, {"query", prompt}, {"search_type", "SEMANTIC_BEAM_SEARCH"}}});
+            json::array({{{"id", "obj1"}, {"query", query}, {"search_type", "SEMANTIC_BEAM_SEARCH"}}});
         fallback["plan_type"] = "DIRECT";
 
         return fallback;

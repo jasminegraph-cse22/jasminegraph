@@ -156,6 +156,7 @@ class JasmineGraphInstanceProtocol {
     static  const string INITIATE_STREAMING_TUPLE_CONSTRUCTION;
     static  const string  CHUNK_STREAM_END;
     static const string SEMANTIC_BEAM_SEARCH;
+    static const string TEMPORAL_RETRIEVE;
     static const string EXPAND_NODE_BATCH;
     static const string HDFS_STREAM_IS_EMBED_ACK;
     static const vector<string> MULT_THREADED_CMDS;

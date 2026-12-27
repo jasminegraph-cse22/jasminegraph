@@ -43,6 +43,15 @@ partitionedEdge Partitioner::addEdge(std::pair<std::string, std::string> edge) {
     }
     return this->hashPartitioning(edge);
 }
+void Partitioner::seedEdge(const std::pair<std::string, std::string>& edge, int partitionId) {
+    if (partitionId < 0 || partitionId >= numberOfPartitions) return;
+    Partition& partition = partitions[partitionId];
+    if (!partition.isExist(edge.first)) this->totalVertices += 1;
+    if (!partition.isExist(edge.second)) this->totalVertices += 1;
+    partition.addEdge(edge, this->isDirect);
+    this->totalEdges += 1;
+}
+
 /**
  * Linear deterministic greedy algorithem by Stanton and Kilot et al
  * equation for greedy assignment |N(v) ∩ Si| x (1 - |Si|/(n/k) )
@@ -60,8 +69,8 @@ partitionedEdge Partitioner::ldgPartitioning(std::pair<std::string, std::string>
         long thisCostSecond, thisCostFirst = 0;
         std::set<std::string> firstVertextNeighbors = partition.getNeighbors(edge.first);
         std::set<std::string> secondVertextNeighbors = partition.getNeighbors(edge.second);
-        double weightedGreedy =
-            (1 - (partitionSize / ((double)this->totalVertices / (double)this->numberOfPartitions)));
+        double weightedGreedy = this->totalVertices == 0 ? 1.0
+            : (1 - (partitionSize / ((double)this->totalVertices / (double)this->numberOfPartitions)));
 
         if (partition.isExist(edge.first) && partition.isExist(edge.second)) {
             partition.addEdge(edge, this->isDirect);
@@ -179,8 +188,10 @@ partitionedEdge Partitioner::fennelPartitioning(std::pair<std::string, std::stri
     std::vector<double> partitionScoresFirst(numberOfPartitions, 0);   // Calculate per incoming edge
     std::vector<double> partitionScoresSecond(numberOfPartitions, 0);  // Calculate per incoming edge
     const double gamma = 3 / 2.0;
-    const double alpha =
-        this->totalEdges * pow(this->numberOfPartitions, (gamma - 1)) / pow(this->totalVertices, gamma);
+    // No vertices yet (the first edge): 0/0. Without a balance term every partition scores 0 and the first wins.
+    const double alpha = this->totalVertices == 0 ? 0.0
+                         : this->totalEdges * pow(this->numberOfPartitions, (gamma - 1)) /
+                               pow(this->totalVertices, gamma);
     bool firstVertextAlreadyExist(false);
     bool secondVertextAlreadyExist(false);
 

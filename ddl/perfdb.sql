@@ -94,3 +94,9 @@ values (3, 'cypher', 'latency');
 
 insert into sla_category (id, command, category)
 values (4, 'sheep-triangles', 'latency');
+
+insert into sla_category (id, command, category)
+values (5, 'graphrag', 'latency');
+
+insert into sla_category (id, command, category)
+values (6, 'tgraphrag', 'latency');

@@ -22,6 +22,7 @@ limitations under the License.
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <set>
 #include <sstream>
 #include <mutex>
 #include <string>
@@ -43,6 +44,9 @@ limitations under the License.
 #include "../rag/agent/AgentProtocol.h"
 #include "../rag/agent/PlanDecoder.h"
 #include "../server/JasmineGraphServer.h"
+#include "../temporalrag/extraction/TemporalTupleStreamer.h"
+#include "../temporalrag/retrieval/TemporalRetriever.h"
+#include "../temporalrag/update/TemporalGraphSeed.h"
 #include "../util/Utils.h"
 #include "../util/hdfs/HDFSConnector.h"
 #include "../util/kafka/InstanceStreamHandler.h"
@@ -446,6 +450,9 @@ void* instanceservicesession(void* dummyPt) {
             streaming_tuple_extraction(connFd, serverPort, incrementalLocalStoreMap, &loop_exit);
         } else if (cmd.compare(JasmineGraphInstanceProtocol::SEMANTIC_BEAM_SEARCH) == 0) {
             semantic_beam_search(connFd, instanceHandler, incrementalLocalStoreMap, &loop_exit);
+        } else if (cmd.compare(JasmineGraphInstanceProtocol::TEMPORAL_RETRIEVE) == 0) {
+            TemporalRetriever::serve(connFd, incrementalLocalStoreMap);
+            loop_exit = true;
         } else if (cmd.compare(JasmineGraphInstanceProtocol::AGENT_PLAN) == 0) {
             graphrag_command(connFd, instanceHandler, incrementalLocalStoreMap, &loop_exit);
         } else if (cmd.compare(JasmineGraphInstanceProtocol::EXPAND_NODE_BATCH) == 0) {
@@ -614,6 +621,11 @@ void JasmineGraphInstanceService::run(string masterHost, string host, int server
             pid_t pid = fork();
             if (pid == 0) {
                 close(listenFd);
+                // The streaming stores belong to the parent; this child holds copies of them as they were at fork
+                // time. Deleting a copy (the cleanup below) closes it, which rewrites the partition's index files
+                // from that old state and drops whatever the parent added meanwhile (e.g. during a KG update).
+                std::set<JasmineGraphIncrementalLocalStore *> inheritedStores;
+                for (const auto &entry : incrementalLocalStore) inheritedStores.insert(entry.second);
                 instanceservicesessionargs *serviceArguments_p = new instanceservicesessionargs;
                 serviceArguments_p->cmd = line;
                 serviceArguments_p->graphDBMapLocalStores = &graphDBMapLocalStores;
@@ -626,6 +638,9 @@ void JasmineGraphInstanceService::run(string masterHost, string host, int server
                 serviceArguments_p->host = host;
                 serviceArguments_p->connFd = connFd;
                 instanceservicesession(serviceArguments_p);
+                for (auto it = incrementalLocalStore.begin(); it != incrementalLocalStore.end();) {
+                    it = inheritedStores.count(it->second) ? incrementalLocalStore.erase(it) : std::next(it);
+                }
                 break;
             } else {
                 close(connFd);
@@ -4452,6 +4467,32 @@ static void streaming_kg_construction_local(
       connFd,  fullFilePath, noOfPartitions,
       std::stoi(graphID), masterIP, workers, llmRunnerSockets,
       llm_inference_engine, llm, chunkSize, chunksPerBatch, startFromBytes);
+  const bool temporalGraph = llm_inference_engine.rfind(TemporalTupleStreamer::MODE_PREFIX, 0) == 0;
+  streamHandler->setSkipDuplicateEdges(temporalGraph);  // a temporal fact (with its dates) is stored once
+  if (isResume == "y" && temporalGraph) {
+    // Continuing a temporal graph: reuse its node IDs and partition layout (workers[p] holds partition p).
+    std::vector<std::pair<std::string, int>> owners;
+    for (int p = 0; p < noOfPartitions && p < static_cast<int>(workers.size()); p++) {
+      owners.emplace_back(workers[p].hostname, workers[p].port);
+    }
+    TemporalGraphSeed seed;
+    std::optional<std::string> error =
+        static_cast<int>(owners.size()) < noOfPartitions ? std::optional<std::string>("too few workers")
+                                                          : TemporalGraphSeed::load(std::stoi(graphID), owners, &seed);
+    if (error) {
+      instance_logger.error("Temporal update of graph " + graphID + " stopped: " + *error);
+      delete streamHandler;
+      *loop_exit_p = true;
+      close(connFd);
+      return;
+    }
+    instance_logger.info("Temporal update of graph " + graphID + ": continuing from " +
+                         std::to_string(seed.nodeKeys.size()) + " entities, " +
+                         std::to_string(seed.edgeKeys.size()) + " facts, next node ID " +
+                         std::to_string(seed.nextNodeId) + ", next edge ID " + std::to_string(seed.nextEdgeId));
+    streamHandler->seed(std::move(seed.nodeKeys), std::move(seed.edgeKeys), seed.nextNodeId, seed.nextEdgeId,
+                        std::move(seed.partitionEdges));
+  }
   instance_logger.info("Started listening to " + fullFilePath);
 
   streamHandler->init();
@@ -4491,7 +4532,11 @@ static void streaming_tuple_extraction(
   instance_logger.info("LLM : " + llm);
   std::unique_ptr<TupleStreamer> streamer;
 
-  if (llmInferenceEngine == "ollama") {
+  if (llmInferenceEngine.rfind(TemporalTupleStreamer::MODE_PREFIX, 0) == 0) {
+    // Graphs built with tconstructkgl: dated facts, time stored on the edge.
+    streamer = std::make_unique<TemporalTupleStreamer>(
+        llm, llmHost, llmInferenceEngine.substr(std::string(TemporalTupleStreamer::MODE_PREFIX).size()));
+  } else if (llmInferenceEngine == "ollama") {
     streamer = std::make_unique<OllamaTupleStreamer>(llm, llmHost);
   } else {
     streamer = std::make_unique<VLLMTupleStreamer>(llm, llmHost);
@@ -5979,6 +6024,33 @@ string JasmineGraphInstanceService::aggregateStreamingCentralStoreTriangles(
     return triangles;
 }
 
+namespace {
+/**
+ * Frees a query's private store. Its files are closed without NodeManager::close(), which would rewrite the
+ * partition's index files from this store's view and drop entries the live streaming store added meanwhile.
+ */
+struct QueryStoreDeleter {
+    void operator()(JasmineGraphIncrementalLocalStore* store) const {
+        NodeManager* nm = store->nm;
+        store->nm = nullptr;  // the store's destructor then skips close()
+        delete store;
+        delete nm;
+        NodeManager::closeThreadFiles();
+    }
+};
+using QueryStore = std::unique_ptr<JasmineGraphIncrementalLocalStore, QueryStoreDeleter>;
+
+/**
+ * A store of the partition for one query thread. Queries run as threads of the worker process and the native
+ * store's file streams are per thread, so a query needs its own NodeManager. It is never put in the streaming
+ * store map: replacing the live store there leaked it and sent later stream batches to the replacement.
+ */
+QueryStore openQueryStore(const std::string& graphId, const std::string& partition, bool embed) {
+    return QueryStore(new JasmineGraphIncrementalLocalStore(std::stoi(graphId), std::stoi(partition),
+                                                            NodeManager::FILE_MODE, embed));
+}
+}  // namespace
+
 static void query_start_command(int connFd, InstanceHandler& instanceHandler,
                                 std::map<std::string, JasmineGraphIncrementalLocalStore*>& incrementalLocalStoreMap,
                                 bool* loop_exit_p) {
@@ -6072,21 +6144,8 @@ static void query_start_command(int connFd, InstanceHandler& instanceHandler,
     std::thread perfThread = std::thread(&PerformanceUtil::collectPerformanceStatistics);
     perfThread.detach();
 
-    JasmineGraphIncrementalLocalStore* incrementalLocalStoreInstance;
-    string graphIdentifier = "g" + graphId + "_p" + partition;
-    if (incrementalLocalStoreMap.find(graphIdentifier) == incrementalLocalStoreMap.end()) {
-        incrementalLocalStoreInstance =
-            JasmineGraphInstanceService::loadStreamingStore(graphId, partition, incrementalLocalStoreMap, "app", false);
-    } else {
-        incrementalLocalStoreInstance = incrementalLocalStoreMap[graphIdentifier];
-        GraphConfig gc;
-        gc.graphID = stoi(graphId);
-        gc.partitionID = stoi(partition);
-        gc.maxLabelSize = std::stoi(Utils::getJasmineGraphProperty(
-            "org.jasminegraph.nativestore.max.label.size"));
-        gc.openMode = "app";
-        incrementalLocalStoreInstance->nm = new NodeManager (gc);
-    }
+    QueryStore queryStore = openQueryStore(graphId, partition, false);
+    JasmineGraphIncrementalLocalStore* incrementalLocalStoreInstance = queryStore.get();
 
     content_length = 0;
     instance_logger.info("Waiting for content length");
@@ -6156,7 +6215,7 @@ static void query_start_command(int connFd, InstanceHandler& instanceHandler,
         return;
     }
     instance_logger.debug("Sent CRLF string to mark the end");
-    delete NodeBlock::nodesDB;
+    // queryStore's deleter closes this thread's store files (deleting nodesDB here left a dangling pointer).
 }
 
 static void semantic_beam_search(
@@ -6233,32 +6292,8 @@ static void semantic_beam_search(
       std::thread(&PerformanceUtil::collectPerformanceStatistics);
   perfThread.detach();
 
-  JasmineGraphIncrementalLocalStore *incrementalLocalStoreInstance;
-  string graphIdentifier = "g" + graphId + "_p" + partition;
-  if (incrementalLocalStoreMap.find(graphIdentifier) ==
-      incrementalLocalStoreMap.end()) {
-    incrementalLocalStoreInstance =
-        JasmineGraphInstanceService::loadStreamingStore(
-            graphId, partition, incrementalLocalStoreMap, "app", true);
-  } else {
-    incrementalLocalStoreInstance = incrementalLocalStoreMap[graphIdentifier];
-       std::unordered_map<std::string, unsigned int> nodeIndex = incrementalLocalStoreInstance->nm->nodeIndex;
-      std::unordered_map<std::string, unsigned int> edgeIndex = incrementalLocalStoreInstance->nm->edgeIndex;
-      unsigned long nextEdgeIndex = incrementalLocalStoreInstance->nm->nextEdgeIndex;
-      unsigned int nextNodeIndex = incrementalLocalStoreInstance->nm->nextNodeIndex;
-
-      GraphConfig gc;
-      gc.graphID = stoi(graphId);
-      gc.partitionID = stoi(partition);
-      gc.maxLabelSize = std::stoi(Utils::getJasmineGraphProperty(
-          "org.jasminegraph.nativestore.max.label.size"));
-
-      incrementalLocalStoreInstance->nm = new NodeManager (gc);
-      incrementalLocalStoreInstance->nm->edgeIndex = edgeIndex;
-      incrementalLocalStoreInstance->nm->nodeIndex = nodeIndex;
-      incrementalLocalStoreInstance->nm->nextNodeIndex = nextNodeIndex;
-      incrementalLocalStoreInstance->nm->nextEdgeIndex = nextEdgeIndex;
-  }
+  QueryStore queryStore = openQueryStore(graphId, partition, true);
+  JasmineGraphIncrementalLocalStore *incrementalLocalStoreInstance = queryStore.get();
 
   content_length = 0;
   instance_logger.info("Waiting for content length");
@@ -6370,7 +6405,7 @@ static void semantic_beam_search(
     instanceHandler.dataPublishToMaster(connFd, loop_exit_p, raw);
     startTime = std::chrono::high_resolution_clock::now();
   }
-    delete NodeBlock::nodesDB;
+  // queryStore's deleter closes this thread's store files (deleting nodesDB here left a dangling pointer).
   instance_logger.debug("Sent CRLF string to mark the end");
   *loop_exit_p = true;
 
@@ -6759,14 +6794,8 @@ static void sub_query_start_command(int connFd, InstanceHandler& instanceHandler
         return;
     }
 
-    JasmineGraphIncrementalLocalStore* incrementalLocalStoreInstance;
-    string graphIdentifier = "g" + graphId + "_p" + partition;
-    if (incrementalLocalStoreMap.find(graphIdentifier) == incrementalLocalStoreMap.end()) {
-        incrementalLocalStoreInstance =
-            JasmineGraphInstanceService::loadStreamingStore(graphId, partition, incrementalLocalStoreMap, "app", false);
-    } else {
-        incrementalLocalStoreInstance = incrementalLocalStoreMap[graphIdentifier];
-    }
+    QueryStore queryStore = openQueryStore(graphId, partition, false);
+    JasmineGraphIncrementalLocalStore* incrementalLocalStoreInstance = queryStore.get();
 
     content_length = 0;
     instance_logger.info("Waiting for content length");
@@ -7030,6 +7059,7 @@ static void processFile(string fileName, bool isLocal, InstanceStreamHandler& ha
         embeddingThread.join();
     }
     delete NodeBlock::nodesDB;
+    NodeBlock::nodesDB = nullptr;  // thread_local: a later open on this thread must not use the freed stream
     file.close();
     instance_logger.info("Finished processing file: " + filePath);
 }

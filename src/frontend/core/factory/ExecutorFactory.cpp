@@ -20,6 +20,7 @@ limitations under the License.
 #include "../executor/impl/CypherQueryExecutor.h"
 #include "../executor/impl/SemanticBeamSearchExecutor.h"
 #include "../executor/impl/AgentPlanExecutor.h"
+#include "../../../temporalrag/coordinator/TemporalGraphRagExecutor.h"
 
 ExecutorFactory::ExecutorFactory(SQLiteDBInterface *db, PerformanceSQLiteDBInterface *perfDb) {
     this->sqliteDB = db;
@@ -41,6 +42,8 @@ std::unique_ptr<AbstractExecutor> ExecutorFactory::getExecutor(JobRequest jobReq
         return std::make_unique<SemanticBeamSearchExecutor>(this->sqliteDB, this->perfDB, jobRequest);
     } else if (AGENT_PLAN == jobRequest.getJobType()) {
         return std::make_unique<AgentPlanExecutor>(this->sqliteDB, this->perfDB, jobRequest);
+    } else if (TEMPORAL_GRAPHRAG == jobRequest.getJobType()) {
+        return std::make_unique<TemporalGraphRagExecutor>(this->sqliteDB, this->perfDB, jobRequest);
     }
     return nullptr;
 }

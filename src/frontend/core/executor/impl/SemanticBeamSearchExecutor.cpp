@@ -12,6 +12,8 @@ limitations under the License.
  */
 #include "SemanticBeamSearchExecutor.h"
 
+#include <mutex>
+
 #include "../../../../server/JasmineGraphServer.h"
 
 Logger semantic_beam_search_logger_executor;
@@ -82,6 +84,7 @@ void SemanticBeamSearchExecutor::execute() {
         count++;
     }
     vector<json> results;
+    std::mutex resultsMutex;  // one read thread per partition appends to results
     int closeFlag = 0;
     int result_wr;
     for (size_t i = 0; i < bufferPool.size(); ++i) {
@@ -95,7 +98,13 @@ void SemanticBeamSearchExecutor::execute() {
         if (data == "-1") {
           break;
         }
-        results.push_back(json::parse(data));
+        json parsed = json::parse(data, nullptr, false);  // no throw: an exception here would end the process
+        if (parsed.is_discarded()) {
+          semantic_beam_search_logger_executor.error("Skipping a malformed result: " + data);
+          continue;
+        }
+        std::lock_guard<std::mutex> lock(resultsMutex);
+        results.push_back(std::move(parsed));
       } });
     }
     for (auto& t : readThreads) {
@@ -140,9 +149,8 @@ void SemanticBeamSearchExecutor::execute() {
     workerResponded = true;
     JobResponse jobResponse;
     jobResponse.setJobId(request.getJobId());
-    responseVector.push_back(jobResponse);
-
     responseVectorMutex.lock();
+    responseVector.push_back(jobResponse);
     responseMap[request.getJobId()] = jobResponse;
     responseVectorMutex.unlock();
 

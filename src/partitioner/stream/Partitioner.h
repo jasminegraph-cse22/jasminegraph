@@ -56,6 +56,8 @@ class Partitioner {
     };
     void printStats();
     partitionedEdge addEdge(std::pair<std::string, std::string> edge);
+    /** Records an edge already stored in the partition (an incremental update replays the stored graph). */
+    void seedEdge(const std::pair<std::string, std::string>& edge, int partitionId);
     partitionedEdge hashPartitioning(std::pair<std::string, std::string> edge);
     partitionedEdge fennelPartitioning(std::pair<std::string, std::string> edge);
     partitionedEdge ldgPartitioning(std::pair<std::string, std::string> edge);

@@ -17,6 +17,8 @@ limitations under the License.
 #include <faiss/index_io.h>
 #include <faiss/IndexIVFPQ.h>
 
+#include <unistd.h>
+
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
@@ -45,11 +47,17 @@ FaissIndex* FaissIndex::getInstance(int embeddingDim,
     return index;
 }
 FaissIndex::FaissIndex(int embeddingDim, const std::string& filepath)
-    : dim(embeddingDim), filePath(filepath) {
+    : dim(embeddingDim), ownerPid(getpid()), filePath(filepath) {
   load(filepath);
 }
 
 FaissIndex::~FaissIndex() {
+  // A worker forks for most commands, and the child's exit() destroys its copies of the parent's indexes. Saving
+  // a copy would write the index as it was at fork time over what the parent has saved since.
+  if (getpid() != ownerPid) {
+    delete index;
+    return;
+  }
   try {
     faiss_index_logger.info("saving FAISS index from destructor");
     save(filePath);

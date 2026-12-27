@@ -67,6 +67,7 @@ limitations under the License.
 #include "../query/algorithms/bfs/HistoryBFS.h"
 #include "../temporalstore/TemporalQueryExecutor.h"
 #include "../temporalstore/TemporalStorePersistence.h"
+#include "../temporalrag/coordinator/TemporalRagCoordinator.h"
 #include "../util/Conts.h"
 #include "../util/hdfs/HDFSConnector.h"
 #include "../util/hdfs/HDFSStreamHandler.h"
@@ -2579,6 +2580,17 @@ void* frontendservicesesion(void* dummyPt) {
         } else if (line.compare(CONSTRUCT_KG_LOCAL) == 0) {
             JasmineGraphFrontEnd::constructKGStreamLocalTXTCommand(masterIP, connFd, numberOfPartitions, sqlite,
                                                                &loop_exit);
+        } else if (line.compare(TEMPORAL_CONSTRUCT_KG_LOCAL) == 0) {
+            JasmineGraphFrontEnd::constructKGStreamLocalTXTCommand(masterIP, connFd, numberOfPartitions, sqlite,
+                                                                   &loop_exit, true);
+        } else if (line.compare(TEMPORAL_UPDATE_KG_LOCAL) == 0) {
+            JasmineGraphFrontEnd::constructKGStreamLocalTXTCommand(masterIP, connFd, numberOfPartitions, sqlite,
+                                                                   &loop_exit, true, true);
+        } else if (line.compare(TEMPORAL_GRAPHRAG) == 0) {
+            TemporalRagCoordinator::tgraphragCommand(connFd, sqlite, perfSqlite, jobScheduler, masterIP,
+                                                     numberOfPartitions, canCalibrate, &loop_exit);
+        } else if (line.compare(TEMPORAL_FACTS) == 0) {
+            TemporalRagCoordinator::tfactsCommand(connFd, sqlite, numberOfPartitions, &loop_exit);
         } else if (line.compare(STOP_CONSTRUCT_KG) == 0) {
             JasmineGraphFrontEnd::stop_graph_streaming(connFd, &loop_exit);
         } else if (line.compare(0, STOP_STREAM_KAFKA.length(), STOP_STREAM_KAFKA) == 0 &&
@@ -5488,7 +5500,28 @@ static void stop_stream_kafka_command(int connFd, const std::string &topicName, 
             int connFd,
             int numberOfPartitions,
             SQLiteDBInterface *sqlite,
-            bool *loop_exit_p) {
+            bool *loop_exit_p,
+            bool temporal,
+            bool update) {
+        auto fail = [connFd](const std::string &err) {
+            write(connFd, err.c_str(), err.length());
+            write(connFd, Conts::CARRIAGE_RETURN_NEW_LINE.c_str(), Conts::CARRIAGE_RETURN_NEW_LINE.size());
+            return false;
+        };
+        // tupdatekgl: add the facts of a new document to an existing temporal graph (incremental update).
+        int updateGraphId = -1;
+        if (update) {
+            std::string idMsg = "Graph ID to update:";
+            write(connFd, idMsg.c_str(), idMsg.length());
+            write(connFd, Conts::CARRIAGE_RETURN_NEW_LINE.c_str(), Conts::CARRIAGE_RETURN_NEW_LINE.size());
+            char idBuf[FRONTEND_DATA_LENGTH + 1];
+            memset(idBuf, 0, sizeof(idBuf));
+            read(connFd, idBuf, FRONTEND_DATA_LENGTH);
+            if (auto error = TemporalRagCoordinator::checkGraph(sqlite, Utils::trim_copy(std::string(idBuf)),
+                                                                &updateGraphId)) {
+                return fail("Error: " + *error);
+            }
+        }
         /* =========================
          * 1. Ask for local file path
          * ========================= */
@@ -5568,6 +5601,22 @@ static void stop_stream_kafka_command(int connFd, const std::string &topicName, 
         memset(llmEngine, 0, sizeof(llmEngine));
         read(connFd, llmEngine, FRONTEND_DATA_LENGTH);
         std::string llmEngineS = Utils::trim_copy(llmEngine);
+        if (temporal) {
+            if (llmEngineS != "ollama" && llmEngineS != "vllm") {
+                std::string err = "Error: inference engine must be ollama or vllm";
+                write(connFd, err.c_str(), err.length());
+                write(connFd, Conts::CARRIAGE_RETURN_NEW_LINE.c_str(), Conts::CARRIAGE_RETURN_NEW_LINE.size());
+                return false;
+            }
+            // The worker picks the temporal extractor from this prefix; tgraphrag checks it in the graph table.
+            llmEngineS = TemporalRagCoordinator::ENGINE_PREFIX + llmEngineS;
+            if (!TemporalRagCoordinator::ensureEngineColumn(sqlite)) {
+                std::string err = "Error: the metadb graph table has no inference_engine column";
+                write(connFd, err.c_str(), err.length());
+                write(connFd, Conts::CARRIAGE_RETURN_NEW_LINE.c_str(), Conts::CARRIAGE_RETURN_NEW_LINE.size());
+                return false;
+            }
+        }
 
         std::string llmMSG = "LLM model name:";
         write(connFd, llmMSG.c_str(), llmMSG.length());
@@ -5591,6 +5640,15 @@ static void stop_stream_kafka_command(int connFd, const std::string &topicName, 
         memset(chunkSize, 0, sizeof(chunkSize));
         read(connFd, chunkSize, FRONTEND_DATA_LENGTH);
         std::string chunkSizeS = Utils::trim_copy(chunkSize);
+        // An empty value (also what a closed connection reads) would hang the hand-off to the designated worker.
+        const bool chunkIsNumber = !chunkSizeS.empty() && chunkSizeS.size() <= 9 &&
+                                   chunkSizeS.find_first_not_of("0123456789") == std::string::npos;
+        if (!chunkIsNumber || std::stol(chunkSizeS) == 0) {
+            return fail("Error: chunk size must be a positive number of bytes");
+        }
+        if (hostnamePortS.empty() || llmEngineS.empty() || llmS.empty()) {
+            return fail("Error: the LLM runner and the model name are required");
+        }
 
         /* =========================
          * 6. DB: create or resume graph
@@ -5598,11 +5656,16 @@ static void stop_stream_kafka_command(int connFd, const std::string &topicName, 
         int newGraphID;
         bool graphExists = false;
 
+        // tconstructkgl resumes only a temporal graph of this file, never a plain one. (constructkgl is unchanged.)
         std::string checkQuery =
-            "SELECT idgraph FROM graph WHERE upload_path = \"" + uploadPath + "\";";
-        auto result = sqlite->runSelect(checkQuery);
+            "SELECT idgraph FROM graph WHERE upload_path = \"" + uploadPath + "\"" +
+            (temporal ? " AND inference_engine LIKE 'temporal-%'" : "") + ";";
+        auto result = update ? decltype(sqlite->runSelect(checkQuery)){} : sqlite->runSelect(checkQuery);
 
-        if (!result.empty()) {
+        if (update) {
+            newGraphID = updateGraphId;
+            graphExists = true;
+        } else if (!result.empty()) {
             newGraphID = stoi(result[0][0].second);
             graphExists = true;
             frontend_logger.info("Resuming existing graph ID: " +
@@ -5612,16 +5675,37 @@ static void stop_stream_kafka_command(int connFd, const std::string &topicName, 
                 "INSERT INTO graph (name, upload_path, upload_start_time, "
                 "upload_end_time, graph_status_idgraph_status, "
                 "vertexcount, centralpartitioncount, edgecount, is_directed , "
-                "file_size_bytes ) VALUES(\"" +
+                "file_size_bytes" + std::string(temporal ? ", inference_engine" : "") + " ) VALUES(\"" +
                 localFilePath + "\", \"" + uploadPath + "\", \"" + uploadStartTime + "\", \"\", \"" +
                 std::to_string(Conts::GRAPH_STATUS::NON_OPERATIONAL) + "\", \"\", \"\", \"\", \"TRUE\", \"" +
-                to_string(total_file_size) + "\");";
+                to_string(total_file_size) + "\"" + (temporal ? ", \"" + llmEngineS + "\"" : "") + ");";
             frontend_logger.info("Constructing new Knowledge Graph with new GraphID: " + to_string(newGraphID));
 
 
             newGraphID = sqlite->runInsert(insertQuery);
             frontend_logger.info("Created new graph ID: " +
                                  std::to_string(newGraphID));
+            if (temporal && newGraphID <= 0) {
+                std::string err = "Error: could not create the graph in the metadb";
+                write(connFd, err.c_str(), err.length());
+                write(connFd, Conts::CARRIAGE_RETURN_NEW_LINE.c_str(), Conts::CARRIAGE_RETURN_NEW_LINE.size());
+                return false;
+            }
+        }
+
+        // Resuming or updating a temporal graph continues its stored state (TemporalGraphSeed on the designated
+        // worker), so each partition must go to the worker that holds it.
+        std::vector<std::pair<std::string, int>> partitionOwners;
+        if (temporal && graphExists) {
+            if (auto error = TemporalRagCoordinator::updateOwners(sqlite, newGraphID, numberOfPartitions,
+                                                                  &partitionOwners)) {
+                return fail("Error: " + *error);
+            }
+            if (update) {
+                sqlite->runUpdate("UPDATE graph SET uploaded_bytes = 0, graph_status_idgraph_status = '" +
+                                  std::to_string(Conts::GRAPH_STATUS::NON_OPERATIONAL) +
+                                  "' WHERE idgraph = " + std::to_string(newGraphID) + ";");
+            }
         }
 
         /* =========================
@@ -5645,7 +5729,15 @@ static void stop_stream_kafka_command(int connFd, const std::string &topicName, 
                                                  hostnamePortS, llmEngineS,
                                                  llmS, chunkSizeS, localFilePath, graphExists, sqlite,
                                                  stopFlag,
-                                                 kgConstructionRates[newGraphID]);
+                                                 kgConstructionRates[newGraphID], partitionOwners);
+            if (temporal) TemporalRagCoordinator::persistVectors(sqlite, newGraphID, numberOfPartitions);
+            if (update) {
+                // Appended facts never break the stored graph, so it is queryable again however the update ended
+                // (done, stopped, or refused by the designated worker before any write).
+                sqlite->runUpdate("UPDATE graph SET graph_status_idgraph_status = '" +
+                                  std::to_string(Conts::GRAPH_STATUS::OPERATIONAL) +
+                                  "' WHERE idgraph = " + std::to_string(newGraphID) + ";");
+            }
         });
 
         streamingThread.detach();

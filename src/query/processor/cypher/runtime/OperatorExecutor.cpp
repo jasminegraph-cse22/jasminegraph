@@ -202,7 +202,7 @@ static std::vector<std::string> processRelationshipChunk(
 
     for (long i = chunk.startIndex; i <= chunk.endIndex && i < maxRelations; ++i) {
         std::unique_ptr<RelationBlock> relation(RelationBlock::getLocalRelation(i * RelationBlock::BLOCK_SIZE));
-        if (relation->getLocalRelationshipType() != queryJson["relType"]) {
+        if (queryJson.contains("relType") && relation->getLocalRelationshipType() != queryJson["relType"]) {
             continue;
         }
 
@@ -877,7 +877,7 @@ void OperatorExecutor::DirectedAllRelationshipScan(SharedBuffer &buffer, std::st
         json destNodeData;
         json relationData;
         RelationBlock* relation = RelationBlock::getLocalRelation(i * RelationBlock::BLOCK_SIZE);
-        if (relation->getLocalRelationshipType() != query["relType"]) {
+        if (query.contains("relType") && relation->getLocalRelationshipType() != query["relType"]) {
             continue;
         }
         NodeBlock* startNode = relation->getSource();
@@ -1815,7 +1815,8 @@ void OperatorExecutor::DirectedAllRelationshipScanParallel(SharedBuffer &buffer,
 
     for (long i = 1; i < centralRelationCount; i++) {
         std::unique_ptr<RelationBlock> relation(RelationBlock::getCentralRelation(i*RelationBlock::CENTRAL_BLOCK_SIZE));
-        if (relation->getCentralRelationshipType() != queryParsed["relType"]) {
+        if (queryParsed.contains("relType") &&
+            relation->getCentralRelationshipType() != queryParsed["relType"]) {
             continue;
         }
 

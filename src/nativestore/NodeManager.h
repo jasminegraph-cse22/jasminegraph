@@ -65,6 +65,11 @@ class NodeManager {
     int getPartitionID();
     std::string getDbPrefix();
     void close();
+    /**
+     * Flushes and closes the calling thread's store files (the streams are thread_local) without rewriting the
+     * index files as close() does: for a reader whose index view may be older than the files.
+     */
+    static void closeThreadFiles();
 
     RelationBlock* addLocalEdge(std::pair<std::string, std::string>);
     RelationBlock* addCentralEdge(std::pair<std::string, std::string> edge);

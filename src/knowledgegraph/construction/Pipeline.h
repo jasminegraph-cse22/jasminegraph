@@ -18,6 +18,10 @@ limitations under the License.
 #include <condition_variable>
 #include <mutex>
 #include <queue>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
 
 #include "../../server/JasmineGraphServer.h"
 
@@ -53,6 +57,18 @@ class Pipeline {
     void init();
     void startStreamingFromBufferToPartitions();
 
+    /**
+     * Continues an existing graph instead of starting from an empty one: entity key -> node ID, the next free
+     * node and edge IDs, and the local edges already stored in each partition (replayed into the partitioner).
+     * Call before init().
+     */
+    void seed(std::unordered_map<std::string, long> nodeIds, std::unordered_map<std::string, long> edgeIds,
+              unsigned int nextNodeId, unsigned int nextEdgeId,
+              std::vector<std::vector<std::pair<std::string, std::string>>> partitionEdges);
+
+    /** Drop an edge whose properties "id" was seen before (in this run or, after seed(), already stored). */
+    void setSkipDuplicateEdges(bool skip) { skipDuplicateEdges = skip; }
+
 
     static bool streamGraphToDesignatedWorker(std::string host, int port, std::string masterIP, std::string graphId,
                                               int numberOfPartitions, std::string hdfsServerIp, std::string hdfsPort,
@@ -66,7 +82,8 @@ class Pipeline {
                                                    string llmInferenceEngine, string llm, string chunkSize,
                                                    string localFilePath, bool continueKGConstruction,
                                                    SQLiteDBInterface* sqlite, shared_ptr<atomic<bool>>& stopFlag,
-                                                   shared_ptr<KGConstructionRate>& kgConstructionRates);
+                                                   shared_ptr<KGConstructionRate>& kgConstructionRates,
+                                                   std::vector<std::pair<std::string, int>> partitionOwners = {});
 
  private:
     void streamFromHDFSIntoBuffer();
@@ -114,6 +131,8 @@ class Pipeline {
 
     unsigned int nextNodeIndex = 0;
     unsigned int nextEdgeIndex = 0;
+    std::vector<std::vector<std::pair<std::string, std::string>>> seedEdges;  // see seed()
+    bool skipDuplicateEdges = false;
     std::mutex entityResolutionMutex;
 
     string currentTraceContext;

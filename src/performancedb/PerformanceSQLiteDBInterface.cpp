@@ -34,6 +34,16 @@ int PerformanceSQLiteDBInterface::init() {
         return -1;
     }
     perfdb_logger.info("Database opened successfully");
+    // Databases created before these categories existed lack them, and
+    // updateSLAInformation skips a command with no category row.
+    char* error = nullptr;
+    if (sqlite3_exec(database,
+                     "INSERT OR IGNORE INTO sla_category (id, command, category) VALUES "
+                     "(5, 'graphrag', 'latency'), (6, 'tgraphrag', 'latency');",
+                     nullptr, nullptr, &error) != SQLITE_OK) {
+        perfdb_logger.warn("Could not add SLA categories: " + string(error ? error : "unknown error"));
+        sqlite3_free(error);
+    }
     return 0;
 }
 

@@ -38,6 +38,7 @@ class JasmineGraphIncrementalLocalStore {
     std::unique_ptr<unordered_map<string, string>> node_embedding_requests;
     std::unique_ptr<set<string>> edge_embedding_requests;
     bool processing_done = false;
+    std::atomic<int> embeddingsInFlight{0};  // batches taken off the queues and not yet added to FAISS
     pthread_mutex_t embeddingQueueMutex;
     pthread_cond_t  embeddingQueueCond;
     std::unordered_map<std::string, unsigned int> nodeIndex;
@@ -59,6 +60,11 @@ class JasmineGraphIncrementalLocalStore {
     ~JasmineGraphIncrementalLocalStore();
     void setNodeManger(NodeManager* node_manager);
     void getAndStoreEmbeddings();
+    /**
+     * Waits (at most timeoutSeconds) until every queued node and edge has been embedded, then saves both FAISS
+     * indexes. Without it the vectors reach disk only when the process exits. Returns false on timeout.
+     */
+    bool persistEmbeddings(int timeoutSeconds);
     bool getAndStoreEdgeEmbeddings();
     void getAndStoreEmbeddings() const;
     void addLocalEdge(std::string edge);

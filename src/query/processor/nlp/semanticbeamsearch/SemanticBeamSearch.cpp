@@ -354,16 +354,17 @@ void SemanticBeamSearch::semanticMultiHopBeamSearch(SharedBuffer& buffer,
                 direction = "right";
             } else {
                 expandedNode = relation->getSource();
+                direction = "left";
             }
 
             if (!expandedNode) {
             semantic_beam_search_logger.debug(
                 "Destination node not found for relation, skipping.");
                 if (lastNode->addr == relation->source.address) {
-                    relation =  relation->nextLocalSource();
+                    relation =  relation->nextCentralSource();
                     direction = "right";
                 } else {
-                    relation =  relation->nextLocalDestination();
+                    relation =  relation->nextCentralDestination();
                     direction = "left";
                 }
             continue;
@@ -381,9 +382,9 @@ void SemanticBeamSearch::semanticMultiHopBeamSearch(SharedBuffer& buffer,
               ||  newPathNodeIds.find(to_string(expandedNode->nodeId))!=  newPathNodeIds.end()) {
             semantic_beam_search_logger.debug("Skipping parent relation");
                 if (lastNode->addr == relation->source.address) {
-                    relation =  relation->nextLocalSource();
+                    relation =  relation->nextCentralSource();
                 } else {
-                    relation =  relation->nextLocalDestination();
+                    relation =  relation->nextCentralDestination();
                 }
             continue;
           }
@@ -458,9 +459,9 @@ void SemanticBeamSearch::semanticMultiHopBeamSearch(SharedBuffer& buffer,
                                             newPath.dump());
           semantic_beam_search_logger.debug(to_string(newHopTraces[0].hop));
             if (lastNode->addr == relation->source.address) {
-                relation =  relation->nextLocalSource();
+                relation =  relation->nextCentralSource();
             } else {
-                relation =  relation->nextLocalDestination();
+                relation =  relation->nextCentralDestination();
             }
         }
 

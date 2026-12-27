@@ -13,6 +13,8 @@ limitations under the License.
 #pragma once
 #include <faiss/IndexFlat.h>
 #include <faiss/IndexIDMap.h>
+#include <sys/types.h>
+
 #include <memory>
 #include <mutex>
 #include <string>
@@ -44,6 +46,7 @@ class FaissIndex {
 
 
   int dim;
+  pid_t ownerPid;  // the process that created the index; a fork()ed child only has a copy of it
   faiss::IndexFlatL2* index;
   std::mutex mtx;
   std::string filePath;

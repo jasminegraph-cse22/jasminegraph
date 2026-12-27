@@ -47,7 +47,7 @@ TEST_F(PerformanceSQLiteDBInterfaceTest, TestRunSelect) {
     }
 
     auto result = perfdbInterface->runSelect("SELECT * FROM sla_category");
-    ASSERT_EQ(result.size(), 4);
+    ASSERT_EQ(result.size(), 6);
 }
 
 TEST_F(PerformanceSQLiteDBInterfaceTest, TestRunInsertAndUpdate) {

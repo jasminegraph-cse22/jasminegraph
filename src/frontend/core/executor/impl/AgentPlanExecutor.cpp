@@ -211,7 +211,7 @@ void AgentPlanExecutor::execute() {
     agent_executor_logger.info("###AGENT-EXECUTOR### Execution Completed. Total time taken: " + durationString + " ms");
 
     if (canCalibrate || autoCalibrate) {
-        Utils::updateSLAInformation(perfDB, graphId, numberOfPartitions, msDuration, CYPHER,
+        Utils::updateSLAInformation(perfDB, graphId, numberOfPartitions, msDuration, AGENT_PLAN,
                                     Conts::SLA_CATEGORY::LATENCY);
         isStatCollect = false;
     }

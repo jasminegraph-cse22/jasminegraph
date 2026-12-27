@@ -15,8 +15,12 @@ limitations under the License.
 
 #include <faiss/IndexFlat.h>
 
+#include <algorithm>
+#include <chrono>
+#include <cstring>
 #include <memory>
 #include <stdexcept>
+#include <thread>
 
 #include "../../nativestore/MetaPropertyLink.h"
 #include "../../nativestore/RelationBlock.h"
@@ -26,6 +30,21 @@ limitations under the License.
 #include "../../vectorstore/TextEmbedder.h"
 
 Logger incremental_localstore_logger;
+
+namespace {
+/**
+ * Copies at most size - 1 bytes and always terminates: the store's property, type and label buffers are fixed
+ * size, and strcpy overflowed them for long values. Never cuts a UTF-8 character in half.
+ */
+void copyBounded(char* dst, size_t size, const std::string& src) {
+    size_t n = std::min(src.size(), size - 1);
+    if (n < src.size()) {
+        while (n > 0 && (static_cast<unsigned char>(src[n]) & 0xC0) == 0x80) n--;  // src[n] starts the cut char
+    }
+    std::memcpy(dst, src.data(), n);
+    dst[n] = '\0';
+}
+}  // namespace
 #define BATCH_SIZE 64
 JasmineGraphIncrementalLocalStore::JasmineGraphIncrementalLocalStore(
     unsigned int graphID, unsigned int partitionID, std::string openMode,
@@ -74,6 +93,20 @@ JasmineGraphIncrementalLocalStore::~JasmineGraphIncrementalLocalStore() {
   }
 }
 
+
+bool JasmineGraphIncrementalLocalStore::persistEmbeddings(int timeoutSeconds) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeoutSeconds);
+    bool drained = !embedNode;
+    while (!drained && std::chrono::steady_clock::now() < deadline) {
+        pthread_mutex_lock(&embeddingQueueMutex);
+        drained = node_embedding_requests->empty() && edge_embedding_requests->empty() && embeddingsInFlight == 0;
+        pthread_mutex_unlock(&embeddingQueueMutex);
+        if (!drained) std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    }
+    if (faissNodeStore) faissNodeStore->save();
+    if (faissEdgeStore) faissEdgeStore->save();
+    return drained;
+}
 
 void JasmineGraphIncrementalLocalStore::setNodeManger(NodeManager* node_manager) {
     this->nm = node_manager;
@@ -141,6 +174,7 @@ void JasmineGraphIncrementalLocalStore::getAndStoreEmbeddings() {
                 edge_texts.emplace_back(*eit);
                 eit = edge_embedding_requests->erase(eit);
             }
+            embeddingsInFlight++;  // under the queue lock, so persistEmbeddings never sees an empty queue early
 
             pthread_mutex_unlock(&embeddingQueueMutex);
 
@@ -173,6 +207,7 @@ void JasmineGraphIncrementalLocalStore::getAndStoreEmbeddings() {
                     faissEdgeStore->add(edge_vectors[i], edge_texts[i]);
                 }
             }
+            embeddingsInFlight--;
         }
         incremental_localstore_logger.debug(
             "Embedding thread exiting cleanly for Partition: " +
@@ -236,13 +271,13 @@ void JasmineGraphIncrementalLocalStore::addEdgeFromJson(const json& edgeJson) {
       if (edgeJson.contains("properties")) {
         auto sourceProps = edgeJson["properties"];
         for (auto it = sourceProps.begin(); it != sourceProps.end(); it++) {
-          strcpy(value, it.value().get<std::string>().c_str());
+          copyBounded(value, sizeof(value), it.value().get<std::string>());
           newNode->addProperty(std::string(it.key()), &value[0]);
         }
       }
 
       std::string sourcePid = std::to_string(edgeJson["pid"].get<int>());
-      strcpy(meta, sourcePid.c_str());
+      copyBounded(meta, sizeof(meta), sourcePid);
       newNode->addMetaProperty(MetaPropertyLink::PARTITION_ID, &meta[0]);
       delete newNode;
       return;
@@ -399,10 +434,10 @@ void JasmineGraphIncrementalLocalStore::addCentralEdgeProperties(
   if (edgeJson.contains("properties")) {
     auto edgeProperties = edgeJson["properties"];
     for (auto it = edgeProperties.begin(); it != edgeProperties.end(); it++) {
-      strcpy(value, it.value().get<std::string>().c_str());
+      copyBounded(value, sizeof(value), it.value().get<std::string>());
       if (std::string(it.key()) == "type") {
           string property = it.value().get<std::string>();
-        strcpy(type, it.value().get<std::string>().c_str());
+        copyBounded(type, sizeof(type), it.value().get<std::string>());
           if (embedNode && !faissEdgeStore->isEmbeddingExist(property) &&
              edge_embedding_requests->find(property) == edge_embedding_requests->end()) {
               incremental_localstore_logger.debug("Adding embedding request: " + property);
@@ -427,10 +462,10 @@ void JasmineGraphIncrementalLocalStore::addLocalEdgeProperties(
   if (edgeJson.contains("properties")) {
     auto edgeProperties = edgeJson["properties"];
     for (auto it = edgeProperties.begin(); it != edgeProperties.end(); it++) {
-      strcpy(value, it.value().get<std::string>().c_str());
+      copyBounded(value, sizeof(value), it.value().get<std::string>());
       if (std::string(it.key()) == "type") {
           string property = it.value().get<std::string>();
-        strcpy(type, it.value().get<std::string>().c_str());
+        copyBounded(type, sizeof(type), it.value().get<std::string>());
           if (embedNode && !faissEdgeStore->isEmbeddingExist(property) &&
               edge_embedding_requests->find(property) == edge_embedding_requests->end()) {
               incremental_localstore_logger.debug("Adding embedding request: " + property);
@@ -457,9 +492,9 @@ incremental_localstore_logger.debug("Adding source properties: " + sourceJson.du
     if (!sourceProps.empty()) {
       for (auto it = sourceProps.begin(); it != sourceProps.end(); it++) {
           string property = it.value().get<std::string>();
-          strcpy(value, it.value().get<std::string>().c_str());
+          copyBounded(value, sizeof(value), it.value().get<std::string>());
           if (std::string(it.key()) == "label") {
-          strcpy(label, it.value().get<std::string>().c_str());
+          copyBounded(label, sizeof(label), it.value().get<std::string>());
           relationBlock->getSource()->addLabel(&label[0]);
          }
           if (it.key() != "id") {
@@ -500,9 +535,9 @@ void JasmineGraphIncrementalLocalStore::addDestinationProperties(
     if (!destinationProps.empty()) {
       for (auto it = destinationProps.begin(); it != destinationProps.end();
            it++) {
-        strcpy(value, it.value().get<std::string>().c_str());
+        copyBounded(value, sizeof(value), it.value().get<std::string>());
         if (std::string(it.key()) == "label") {
-          strcpy(label, it.value().get<std::string>().c_str());
+          copyBounded(label, sizeof(label), it.value().get<std::string>());
           relationBlock->getDestination()->addLabel(&label[0]);
         }
           if (it.key() != "id") {
@@ -535,7 +570,7 @@ void JasmineGraphIncrementalLocalStore::addNodeMetaProperty(
   incremental_localstore_logger.debug("meta property: " + propertyKey + " " +
                                       propertyValue);
   char meta[MetaPropertyLink::MAX_VALUE_SIZE] = {};
-  strcpy(meta, propertyValue.c_str());
+  copyBounded(meta, sizeof(meta), propertyValue);
   nodeBlock->addMetaProperty(propertyKey, &meta[0]);
 }
 
@@ -543,6 +578,6 @@ void JasmineGraphIncrementalLocalStore::addRelationMetaProperty(
     RelationBlock* relationBlock, std::string propertyKey,
     std::string propertyValue) {
   char meta[MetaPropertyEdgeLink::MAX_VALUE_SIZE] = {};
-  strcpy(meta, propertyValue.c_str());
+  copyBounded(meta, sizeof(meta), propertyValue);
   relationBlock->addMetaProperty(propertyKey, &meta[0]);
 }

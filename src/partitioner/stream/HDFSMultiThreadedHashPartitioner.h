@@ -29,6 +29,7 @@
 #include <atomic>
 #include <shared_mutex>
 #include <memory>
+#include <utility>
 
 class HDFSMultiThreadedHashPartitioner {
     std::vector<std::unique_ptr<Partition>> partitions;
@@ -70,6 +71,8 @@ class HDFSMultiThreadedHashPartitioner {
     long getEdgeCount();
     void addEdgeCut(const std::string &edge, int index);
     void addLocalEdge(const std::string &edge, int index);
+    /** Counts an edge that is already stored in the partition (not sent): an update's counts include the graph. */
+    void seedLocalEdge(const std::pair<std::string, std::string> &edge, int index);
     void updatePartitionTable();
     json getPartitionsMeta();
     void stopConsumerThreads();

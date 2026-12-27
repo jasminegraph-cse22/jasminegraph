@@ -82,6 +82,10 @@ void HDFSMultiThreadedHashPartitioner::addLocalEdge(const std::string &edge, int
     }
 }
 
+void HDFSMultiThreadedHashPartitioner::seedLocalEdge(const std::pair<std::string, std::string> &edge, int index) {
+    if (index >= 0 && index < numberOfPartitions) partitions[index]->addEdge(edge, isDirected);
+}
+
 void HDFSMultiThreadedHashPartitioner::addEdgeCut(const std::string &edge, int index) {
     if (index < numberOfPartitions) {
         std::lock_guard<std::mutex> lock(edgeCutsMutexes[index]);

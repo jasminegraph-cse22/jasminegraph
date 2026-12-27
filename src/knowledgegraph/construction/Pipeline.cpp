@@ -318,15 +318,18 @@ void Pipeline::streamFromLocalFileIntoBuffer() {
         }
 
         std::string full_lines_chunk = chunk_text.substr(0, last_newline + 1);
+        // The partial line after the last newline must be carried into the next chunk,
+        // otherwise the last line of a file without a trailing newline is lost.
+        std::string partial_line = chunk_text.substr(last_newline + 1);
 
         // Overlap handling like HDFS version
         size_t overlap_start = (full_lines_chunk.size() > OVERLAP_BYTES) ? full_lines_chunk.size() - OVERLAP_BYTES : 0;
         size_t newline_pos = full_lines_chunk.find(Conts::LOW_LEVEL_CHUNK_SEPERATOR, overlap_start);
         if (newline_pos != std::string::npos && newline_pos + 1 < full_lines_chunk.size()) {
-            leftover = full_lines_chunk.substr(newline_pos + 1);
+            leftover = full_lines_chunk.substr(newline_pos + 1) + partial_line;
             full_lines_chunk = full_lines_chunk.substr(0, newline_pos + 1);
         } else {
-            leftover.clear();
+            leftover = partial_line;
         }
 
         // Push chunk to data buffer
@@ -439,6 +442,17 @@ void Pipeline::startStreamingFromBufferToWorkers() {
         "Total time taken for streaming from HDFS into partitions: " + to_string(duration.count()) + " seconds");
 }
 
+void Pipeline::seed(std::unordered_map<std::string, long> nodeIds, std::unordered_map<std::string, long> edgeIds,
+                    unsigned int nextNodeId, unsigned int nextEdgeId,
+                    std::vector<std::vector<std::pair<std::string, std::string>>> partitionEdges) {
+    std::lock_guard<std::mutex> lock(entityResolutionMutex);
+    nodeIndex = std::move(nodeIds);
+    edgeIndex = std::move(edgeIds);
+    nextNodeIndex = nextNodeId;
+    nextEdgeIndex = nextEdgeId;
+    seedEdges = std::move(partitionEdges);
+}
+
 json Pipeline::processTupleAndSaveInPartition(const std::vector<std::unique_ptr<SharedBuffer>>& tupleBuffer) {
     auto startTime = high_resolution_clock::now();
 
@@ -447,6 +461,12 @@ json Pipeline::processTupleAndSaveInPartition(const std::vector<std::unique_ptr<
     HDFSMultiThreadedHashPartitioner partitions(numberOfPartitions, graphId, masterIP, true,
         workerList, true, 100,
         sqlite);
+    for (size_t p = 0; p < seedEdges.size() && p < static_cast<size_t>(numberOfPartitions); p++) {
+        for (const auto& edge : seedEdges[p]) {
+            partitioner.seedEdge(edge, static_cast<int>(p));
+            partitions.seedLocalEdge(edge, static_cast<int>(p));  // the reported counts include the stored graph
+        }
+    }
     std::hash<std::string> hasher;
     std::vector<std::thread> tupleThreads;
     std::thread metaDataThread([&]() {
@@ -556,6 +576,9 @@ json Pipeline::processTupleAndSaveInPartition(const std::vector<std::unique_ptr<
                          edge["id"]= to_string(nextEdgeIndex);
 
                          nextEdgeIndex++;
+                     } else if (skipDuplicateEdges) {
+                         kg_pipeline_stream_handler_logger.debug("Skipping a duplicate edge: " + edgeId);
+                         continue;  // the unique_lock releases the entity resolution mutex
                      } else {
                          edge["id"]= to_string(edgeIndex[edgeId]);
                      }
@@ -1099,21 +1122,18 @@ bool Pipeline::streamGraphToDesignatedWorker(std::string host, int port, std::st
     }
     if (continueKGConstruction) {
         kg_pipeline_stream_handler_logger.debug("KG construction is continued");
-        long upload_bytes;
+        long upload_bytes = 0;  // no record, or NULL ("NULL" text): start from the beginning
         std::string query = "SELECT uploaded_bytes FROM graph WHERE idgraph = " + graphId + ";";
         auto result = sqlite->runSelect(query);
 
-        if (result.empty() || result[0].empty()) {
-            // No record found
-            upload_bytes = 0;
-        }
-
-        try {
-            kg_pipeline_stream_handler_logger.debug(result[0][0].second);
-            upload_bytes = std::stoi(result[0][0].second);
-            kg_pipeline_stream_handler_logger.debug("uploaded bytes: " + std::to_string(upload_bytes));
-        } catch (std::exception& e) {
-            kg_pipeline_stream_handler_logger.debug(e.what());
+        if (!result.empty() && !result[0].empty()) {
+            try {
+                upload_bytes = std::stol(result[0][0].second);
+                kg_pipeline_stream_handler_logger.debug("uploaded bytes: " + std::to_string(upload_bytes));
+            } catch (std::exception& e) {
+                kg_pipeline_stream_handler_logger.debug("uploaded_bytes is not a number, starting at 0: " +
+                                                        result[0][0].second);
+            }
         }
 
         if (!sendAndExpect("y", "ok")) {
@@ -1319,7 +1339,8 @@ bool Pipeline::streamLocalGraphToDesignatedWorker(std::string host, int port, in
                                              std::string chunkSize, string localFilePath,
                                              bool continueKGConstruction, SQLiteDBInterface* sqlite,
                                              shared_ptr<atomic<bool>>& stopFlag,
-                                             shared_ptr<KGConstructionRate>& kgConstructionRates) {
+                                             shared_ptr<KGConstructionRate>& kgConstructionRates,
+                                             std::vector<std::pair<std::string, int>> partitionOwners) {
     kg_pipeline_stream_handler_logger.debug("Connecting to worker Host:" + host + " Port:" + std::to_string(port));
 
     std::mutex dbLock;
@@ -1461,6 +1482,19 @@ bool Pipeline::streamLocalGraphToDesignatedWorker(std::string host, int port, in
 
         index++;
     }
+    if (!partitionOwners.empty()) {
+        // Slot p carries partition p, so an update must send each partition to the worker that holds it. The
+        // worker expands "host:port:count" entries in order; slots past the partitions only extract tuples.
+        workers = "";
+        for (int slot = 0; slot < workerCount; slot++) {
+            const bool owned = slot < static_cast<int>(partitionOwners.size()) || workerList.empty();
+            const size_t o = static_cast<size_t>(slot) % partitionOwners.size();
+            const size_t w = workerList.empty() ? 0 : static_cast<size_t>(slot) % workerList.size();
+            const std::string slotHost = owned ? partitionOwners[o].first : workerList[w].hostname;
+            const int slotPort = owned ? partitionOwners[o].second : workerList[w].port;
+            workers += (slot ? "," : "") + slotHost + ":" + std::to_string(slotPort) + ":1";
+        }
+    }
 
     if (!sendAndExpect("initiate-local-streaming-kg-construction", "ok")) {
         close(sockfd);
@@ -1472,21 +1506,18 @@ bool Pipeline::streamLocalGraphToDesignatedWorker(std::string host, int port, in
     }
     if (continueKGConstruction) {
         kg_pipeline_stream_handler_logger.debug("KG construction is continued");
-        long upload_bytes;
+        long upload_bytes = 0;  // no record, or NULL ("NULL" text): start from the beginning
         std::string query = "SELECT uploaded_bytes FROM graph WHERE idgraph = " + graphId + ";";
         auto result = sqlite->runSelect(query);
 
-        if (result.empty() || result[0].empty()) {
-            // No record found
-            upload_bytes = 0;
-        }
-
-        try {
-            kg_pipeline_stream_handler_logger.debug(result[0][0].second);
-            upload_bytes = std::stoi(result[0][0].second);
-            kg_pipeline_stream_handler_logger.debug("uploaded bytes: " + std::to_string(upload_bytes));
-        } catch (std::exception& e) {
-            kg_pipeline_stream_handler_logger.debug(e.what());
+        if (!result.empty() && !result[0].empty()) {
+            try {
+                upload_bytes = std::stol(result[0][0].second);
+                kg_pipeline_stream_handler_logger.debug("uploaded bytes: " + std::to_string(upload_bytes));
+            } catch (std::exception& e) {
+                kg_pipeline_stream_handler_logger.debug("uploaded_bytes is not a number, starting at 0: " +
+                                                        result[0][0].second);
+            }
         }
 
         if (!sendAndExpect("y", "ok")) {

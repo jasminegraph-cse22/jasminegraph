@@ -133,6 +133,23 @@ set(HEADERS globals.h
         src/temporalstore/TemporalStorePersistence.h
         src/temporalstore/TemporalStore.h
         src/temporalstore/TemporalQueryExecutor.h
+        src/temporalrag/time/TemporalDate.h
+        src/temporalrag/common/TextUtil.h
+        src/temporalrag/common/WireFormat.h
+        src/temporalrag/extraction/JsonObjectStream.h
+        src/temporalrag/extraction/TemporalFact.h
+        src/temporalrag/extraction/TemporalTupleStreamer.h
+        src/temporalrag/query/TemporalQuestion.h
+        src/temporalrag/query/TemporalRanker.h
+        src/temporalrag/retrieval/RelationSimCache.h
+        src/temporalrag/retrieval/TemporalRetriever.h
+        src/temporalrag/answer/AnswerContext.h
+        src/temporalrag/answer/TemporalLLMClient.h
+        src/temporalrag/coordinator/TemporalRagCoordinator.h
+        src/temporalrag/coordinator/TemporalGraphRagExecutor.h
+        src/temporalrag/plan/TemporalPlanner.h
+        src/temporalrag/update/TemporalGraphSeed.h
+        src/temporalrag/extraction/ExtractionPrompt.h
 
 
 )
@@ -263,6 +280,22 @@ set(SOURCES src/backend/JasmineGraphBackend.cpp
         src/temporalstore/TemporalStorePersistence.cpp
         src/temporalstore/TemporalStore.cpp
         src/temporalstore/TemporalQueryExecutor.cpp
+        src/temporalrag/time/TemporalDate.cpp
+        src/temporalrag/common/TextUtil.cpp
+        src/temporalrag/common/WireFormat.cpp
+        src/temporalrag/extraction/JsonObjectStream.cpp
+        src/temporalrag/extraction/TemporalFact.cpp
+        src/temporalrag/extraction/TemporalTupleStreamer.cpp
+        src/temporalrag/query/TemporalQuestion.cpp
+        src/temporalrag/query/TemporalRanker.cpp
+        src/temporalrag/retrieval/RelationSimCache.cpp
+        src/temporalrag/retrieval/TemporalRetriever.cpp
+        src/temporalrag/answer/AnswerContext.cpp
+        src/temporalrag/answer/TemporalLLMClient.cpp
+        src/temporalrag/coordinator/TemporalRagCoordinator.cpp
+        src/temporalrag/coordinator/TemporalGraphRagExecutor.cpp
+        src/temporalrag/plan/TemporalPlanner.cpp
+        src/temporalrag/update/TemporalGraphSeed.cpp
 
 
 
