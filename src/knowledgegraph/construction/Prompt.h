@@ -34,7 +34,10 @@ STRICT RULES:
 - Prefer the MOST GENERAL valid schema.org superclass for entity types
   (e.g., Person instead of Actor, Place instead of City)
 - Every tuple MUST contain 5 or more fields
-- Every field MUST be a non-empty string
+- The first 5 fields MUST be non-empty strings
+- Leave out when and where if the text does not state them; NEVER output null
+- If only when is unknown, use "" for when
+- Put the date of a relation in when of that same tuple, not in a separate tuple
 - NEVER use pronouns (He, She, It, They, etc.) as subject or object
 - Output ONLY valid JSON
 

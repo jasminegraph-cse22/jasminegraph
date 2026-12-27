@@ -15,6 +15,7 @@ limitations under the License.
 
 #include <vector>
 
+#include "../../../src/knowledgegraph/construction/TupleStreamer.cpp"
 #include "gtest/gtest.h"
 
 static std::vector<std::string> chunksOf(const std::string& text, size_t blockSize, size_t overlap) {
@@ -70,4 +71,17 @@ TEST(TextChunkerTest, OverlapRepeatsTextAndLosesNone) {
         covered = position + chunk.size();
     }
     ASSERT_EQ(covered, text.size());
+}
+
+TEST(TupleStreamerTest, NullWhenOrWhereKeepsTheOtherField) {
+    const auto propertiesOf = [](const std::string& tuple) {
+        nlohmann::json properties = nlohmann::json::object();
+        TupleStreamer::addWhenAndWhere(nlohmann::json::parse(tuple), properties);
+        return properties.dump();
+    };
+    ASSERT_EQ(propertiesOf(R"(["a","b","c","d","e"])"), "{}");
+    ASSERT_EQ(propertiesOf(R"(["a","b","c","d","e","7 July 2006",null])"), R"({"when":"7 July 2006"})");
+    ASSERT_EQ(propertiesOf(R"(["a","b","c","d","e",null,"Chennai"])"), R"({"where":"Chennai"})");
+    ASSERT_EQ(propertiesOf(R"(["a","b","c","d","e","",null])"), "{}");
+    ASSERT_EQ(propertiesOf(R"(["a","b","c","d","e","2006","Chennai"])"), R"({"when":"2006","where":"Chennai"})");
 }

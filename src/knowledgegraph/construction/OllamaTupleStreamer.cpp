@@ -140,14 +140,7 @@ size_t OllamaTupleStreamer::StreamCallback(char* ptr, size_t size, size_t nmemb,
                        {{"id", edge_id},
                         {"type", predicate}}}};
 
-                    if (tuple.size() == Conts::TUPLE_SIZE_WITH_ONLY_WHEN_FIELD) {
-                        formattedTriple["properties"]["when"] = tuple[5].get<std::string>();
-                    }
-
-                    if (tuple.size() == Conts::TUPLE_SIZE_WITH_WHEN_AND_WHERE_FIELD) {
-                        formattedTriple["properties"]["when"] = tuple[5].get<std::string>();
-                        formattedTriple["properties"]["where"] = tuple[6].get<std::string>();
-                    }
+                  addWhenAndWhere(tuple, formattedTriple["properties"]);
 
                   ctx->buffer->add(formattedTriple.dump());
                   ollama_tuple_streamer_logger.debug(
