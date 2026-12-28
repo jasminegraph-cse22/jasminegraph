@@ -31,7 +31,8 @@ class InstanceStreamHandler {
     std::map<std::string, JasmineGraphIncrementalLocalStore*>& incrementalLocalStoreMap;
     // Protects all map structures from concurrent modification.
     // Held briefly for lookup/insert; per-partition locks handle store operations.
-    std::mutex mapLock_;
+    // Static, because every session has its own handler but all of them share one incrementalLocalStoreMap.
+    static std::mutex mapLock_;
 
     InstanceStreamHandler(std::map<std::string, JasmineGraphIncrementalLocalStore*>& incrementalLocalStoreMap);
     ~InstanceStreamHandler();

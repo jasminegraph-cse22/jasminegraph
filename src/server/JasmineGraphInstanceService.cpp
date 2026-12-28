@@ -613,7 +613,10 @@ void JasmineGraphInstanceService::run(string masterHost, string host, int server
 
             t.detach();  // detach thread so it runs independently
         } else {
+            // Hold the lock while forking. If another thread held it, it would stay locked forever in the child.
+            std::unique_lock<std::mutex> storeMapLock(InstanceStreamHandler::mapLock_);
             pid_t pid = fork();
+            storeMapLock.unlock();
             if (pid == 0) {
                 close(listenFd);
                 instanceservicesessionargs *serviceArguments_p = new instanceservicesessionargs;
@@ -2607,6 +2610,7 @@ static void delete_graph_command(int connFd, bool* loop_exit_p) {
 static void forgetGraphStores(const std::string& graphID,
                               std::map<std::string, JasmineGraphIncrementalLocalStore*>& incrementalLocalStoreMap) {
     const std::string keyPrefix = graphID + "_";
+    std::lock_guard<std::mutex> guard(InstanceStreamHandler::mapLock_);
     auto it = incrementalLocalStoreMap.lower_bound(keyPrefix);
     while (it != incrementalLocalStoreMap.end() && it->first.rfind(keyPrefix, 0) == 0) {
         it = incrementalLocalStoreMap.erase(it);
@@ -3426,12 +3430,14 @@ static void streaming_triangles_command(
     std::string graphIdentifier = graphID + "_" + partitionId;
     JasmineGraphIncrementalLocalStore* incrementalLocalStoreInstance;
 
+    std::unique_lock<std::mutex> storeMapLock(InstanceStreamHandler::mapLock_);
     if (incrementalLocalStoreMap.find(graphIdentifier) == incrementalLocalStoreMap.end()) {
         incrementalLocalStoreInstance = JasmineGraphInstanceService::loadStreamingStore(
             graphID, partitionId, incrementalLocalStoreMap, NodeManager::FILE_MODE, false);
     } else {
         incrementalLocalStoreInstance = incrementalLocalStoreMap[graphIdentifier];
     }
+    storeMapLock.unlock();
 
     NativeStoreTriangleResult localCount;
     if (mode == "0") {
@@ -6024,6 +6030,7 @@ static void query_start_command(int connFd, InstanceHandler& instanceHandler,
 
     JasmineGraphIncrementalLocalStore* incrementalLocalStoreInstance;
     string graphIdentifier = "g" + graphId + "_p" + partition;
+    std::unique_lock<std::mutex> storeMapLock(InstanceStreamHandler::mapLock_);
     if (incrementalLocalStoreMap.find(graphIdentifier) == incrementalLocalStoreMap.end()) {
         incrementalLocalStoreInstance =
             JasmineGraphInstanceService::loadStreamingStore(graphId, partition, incrementalLocalStoreMap, "app", false);
@@ -6037,6 +6044,7 @@ static void query_start_command(int connFd, InstanceHandler& instanceHandler,
         gc.openMode = "app";
         incrementalLocalStoreInstance->nm = new NodeManager (gc);
     }
+    storeMapLock.unlock();
 
     content_length = 0;
     instance_logger.info("Waiting for content length");
@@ -6185,6 +6193,7 @@ static void semantic_beam_search(
 
   JasmineGraphIncrementalLocalStore *incrementalLocalStoreInstance;
   string graphIdentifier = "g" + graphId + "_p" + partition;
+  std::unique_lock<std::mutex> storeMapLock(InstanceStreamHandler::mapLock_);
   if (incrementalLocalStoreMap.find(graphIdentifier) ==
       incrementalLocalStoreMap.end()) {
     incrementalLocalStoreInstance =
@@ -6209,6 +6218,7 @@ static void semantic_beam_search(
       incrementalLocalStoreInstance->nm->nextNodeIndex = nextNodeIndex;
       incrementalLocalStoreInstance->nm->nextEdgeIndex = nextEdgeIndex;
   }
+  storeMapLock.unlock();
 
   content_length = 0;
   instance_logger.info("Waiting for content length");
@@ -6711,12 +6721,14 @@ static void sub_query_start_command(int connFd, InstanceHandler& instanceHandler
 
     JasmineGraphIncrementalLocalStore* incrementalLocalStoreInstance;
     string graphIdentifier = "g" + graphId + "_p" + partition;
+    std::unique_lock<std::mutex> storeMapLock(InstanceStreamHandler::mapLock_);
     if (incrementalLocalStoreMap.find(graphIdentifier) == incrementalLocalStoreMap.end()) {
         incrementalLocalStoreInstance =
             JasmineGraphInstanceService::loadStreamingStore(graphId, partition, incrementalLocalStoreMap, "app", false);
     } else {
         incrementalLocalStoreInstance = incrementalLocalStoreMap[graphIdentifier];
     }
+    storeMapLock.unlock();
 
     content_length = 0;
     instance_logger.info("Waiting for content length");

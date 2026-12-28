@@ -17,6 +17,8 @@
 #include "../logger/Logger.h"
 
 Logger instance_stream_logger;
+std::mutex InstanceStreamHandler::mapLock_;
+
 InstanceStreamHandler::InstanceStreamHandler(std::map<std::string,
                                              JasmineGraphIncrementalLocalStore*>& incrementalLocalStoreMap)
         : incrementalLocalStoreMap(incrementalLocalStoreMap) {
@@ -129,6 +131,7 @@ void InstanceStreamHandler::handleRequest(nlohmann::json obj,
 }
 
 void InstanceStreamHandler::threadFunction(const std::string& graphIdentifier) {
+    JasmineGraphIncrementalLocalStore* localStore;
     {
         std::lock_guard<std::mutex> guard(mapLock_);
         if (incrementalLocalStoreMap.find(graphIdentifier) == incrementalLocalStoreMap.end()) {
@@ -141,8 +144,8 @@ void InstanceStreamHandler::threadFunction(const std::string& graphIdentifier) {
             loadStreamingStore(graphId, partitionId, incrementalLocalStoreMap);
             ownedStoreKeys_.insert(graphIdentifier);
         }
+        localStore = incrementalLocalStoreMap[graphIdentifier];
     }
-    JasmineGraphIncrementalLocalStore* localStore = incrementalLocalStoreMap[graphIdentifier];
     instance_stream_logger.info("[PROC THREAD] Processing thread ready for " + graphIdentifier);
 
     uint64_t edgesProcessed = 0;
