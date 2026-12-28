@@ -65,6 +65,8 @@ class NodeManager {
     int getPartitionID();
     std::string getDbPrefix();
     void close();
+    /** Closes the DB files that the calling thread has open, without writing the indexes. */
+    static void closeFiles();
 
     RelationBlock* addLocalEdge(std::pair<std::string, std::string>);
     RelationBlock* addCentralEdge(std::pair<std::string, std::string> edge);

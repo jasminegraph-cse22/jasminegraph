@@ -658,6 +658,10 @@ std::map<long, long> NodeManager::getDistributionMap() {
 void NodeManager::close() {
     this->persistNodeIndex();
     this->persistEdgeIndex();
+    closeFiles();
+}
+
+void NodeManager::closeFiles() {
     if (MetaPropertyLink::metaPropertiesDB) {
         MetaPropertyLink::metaPropertiesDB->flush();
         MetaPropertyLink::metaPropertiesDB->close();

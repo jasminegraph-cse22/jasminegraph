@@ -6036,13 +6036,6 @@ static void query_start_command(int connFd, InstanceHandler& instanceHandler,
             JasmineGraphInstanceService::loadStreamingStore(graphId, partition, incrementalLocalStoreMap, "app", false);
     } else {
         incrementalLocalStoreInstance = incrementalLocalStoreMap[graphIdentifier];
-        GraphConfig gc;
-        gc.graphID = stoi(graphId);
-        gc.partitionID = stoi(partition);
-        gc.maxLabelSize = std::stoi(Utils::getJasmineGraphProperty(
-            "org.jasminegraph.nativestore.max.label.size"));
-        gc.openMode = "app";
-        incrementalLocalStoreInstance->nm = new NodeManager (gc);
     }
     storeMapLock.unlock();
 
@@ -6114,7 +6107,7 @@ static void query_start_command(int connFd, InstanceHandler& instanceHandler,
         return;
     }
     instance_logger.debug("Sent CRLF string to mark the end");
-    delete NodeBlock::nodesDB;
+    NodeManager::closeFiles();
 }
 
 static void semantic_beam_search(
@@ -6201,22 +6194,6 @@ static void semantic_beam_search(
             graphId, partition, incrementalLocalStoreMap, "app", true);
   } else {
     incrementalLocalStoreInstance = incrementalLocalStoreMap[graphIdentifier];
-       std::unordered_map<std::string, unsigned int> nodeIndex = incrementalLocalStoreInstance->nm->nodeIndex;
-      std::unordered_map<std::string, unsigned int> edgeIndex = incrementalLocalStoreInstance->nm->edgeIndex;
-      unsigned long nextEdgeIndex = incrementalLocalStoreInstance->nm->nextEdgeIndex;
-      unsigned int nextNodeIndex = incrementalLocalStoreInstance->nm->nextNodeIndex;
-
-      GraphConfig gc;
-      gc.graphID = stoi(graphId);
-      gc.partitionID = stoi(partition);
-      gc.maxLabelSize = std::stoi(Utils::getJasmineGraphProperty(
-          "org.jasminegraph.nativestore.max.label.size"));
-
-      incrementalLocalStoreInstance->nm = new NodeManager (gc);
-      incrementalLocalStoreInstance->nm->edgeIndex = edgeIndex;
-      incrementalLocalStoreInstance->nm->nodeIndex = nodeIndex;
-      incrementalLocalStoreInstance->nm->nextNodeIndex = nextNodeIndex;
-      incrementalLocalStoreInstance->nm->nextEdgeIndex = nextEdgeIndex;
   }
   storeMapLock.unlock();
 
@@ -6304,13 +6281,17 @@ static void semantic_beam_search(
   }
 
 
-  SemanticBeamSearch *semanticBeamSearch = new SemanticBeamSearch(
+  // Queries run at the same time and a graph may still be growing, so each query reads the files with its own
+  // NodeManager instead of sharing the one in the store. Its files belong to this thread.
+  NodeManager::closeFiles();  // opened by this thread if it has just loaded the store
+  NodeManager nodeManager(incrementalLocalStoreInstance->gc);
+  SemanticBeamSearch semanticBeamSearch(
       incrementalLocalStoreInstance->faissNodeStore, incrementalLocalStoreInstance->faissEdgeStore,
       incrementalLocalStoreInstance->textEmbedder, incrementalLocalStoreInstance->textEmbedder->embed(message),
       7, incrementalLocalStoreInstance->gc,
-      workers, incrementalLocalStoreInstance->nm);
+      workers, &nodeManager);
   SharedBuffer shared(50);
-  semanticBeamSearch->semanticMultiHopBeamSearch(shared, 3, 15);
+  semanticBeamSearch.semanticMultiHopBeamSearch(shared, 3, 15);
   auto startTime = std::chrono::high_resolution_clock::now();
   int time = 0;
 
@@ -6330,7 +6311,7 @@ static void semantic_beam_search(
     instanceHandler.dataPublishToMaster(connFd, loop_exit_p, raw);
     startTime = std::chrono::high_resolution_clock::now();
   }
-    delete NodeBlock::nodesDB;
+  NodeManager::closeFiles();
   instance_logger.debug("Sent CRLF string to mark the end");
   *loop_exit_p = true;
 
