@@ -67,15 +67,12 @@ void AgentPlanExecutor::execute() {
         designatedWorker.hostname = Utils::split(designatedWorker.hostname, '@')[1];
     }
 
-    struct hostent* server = gethostbyname(designatedWorker.hostname.c_str());
-    if (!server) {
+    struct sockaddr_in serv_addr = {};
+    if (!Utils::resolveHost(designatedWorker.hostname, serv_addr)) {
         close(sockfd);
         throw std::runtime_error("Unknown host: " + designatedWorker.hostname);
     }
 
-    struct sockaddr_in serv_addr{};
-    serv_addr.sin_family = AF_INET;
-    bcopy((char*)server->h_addr, (char*)&serv_addr.sin_addr.s_addr, server->h_length);
     serv_addr.sin_port = htons(designatedWorker.port);
 
     agent_executor_logger.info("Connecting to designated worker: " + designatedWorker.hostname + ":" +

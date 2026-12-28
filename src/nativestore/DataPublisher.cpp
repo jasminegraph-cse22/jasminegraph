@@ -31,17 +31,12 @@ DataPublisher::DataPublisher(int worker_port, std::string worker_address, int wo
     this->worker_port = worker_port;
     this->worker_address = worker_address;
     this->data_port = worker_data_port;
-    struct hostent *server;
 
-    server = gethostbyname(worker_address.c_str());
-    if (server == NULL) {
+    if (!Utils::resolveHost(worker_address, serv_addr)) {
         data_publisher_logger.error("ERROR, no host named " + worker_address);
         pthread_exit(NULL);
     }
 
-    memcpy(&serv_addr.sin_addr.s_addr, server->h_addr, server->h_length);
-
-    serv_addr.sin_family = AF_INET;
     serv_addr.sin_port = htons(worker_port);
     if ((sock = socket(AF_INET, SOCK_STREAM, 0)) < 0) {
         data_publisher_logger.error("Socket creation error!");

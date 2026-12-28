@@ -614,6 +614,20 @@ std::string Utils::checkFlag(std::string flagPath) {
     return bitVal;
 }
 
+bool Utils::resolveHost(const std::string& host, sockaddr_in& address) {
+    struct hostent hostEntry;
+    struct hostent* server = nullptr;
+    std::vector<char> buffer(HOSTNAME_BUFFER_SIZE);
+    int hostError = 0;
+    if (gethostbyname_r(host.c_str(), &hostEntry, buffer.data(), buffer.size(), &server, &hostError) != 0 ||
+        server == nullptr || server->h_addrtype != AF_INET) {
+        return false;
+    }
+    address.sin_family = AF_INET;
+    memcpy(&address.sin_addr.s_addr, server->h_addr, sizeof(address.sin_addr.s_addr));
+    return true;
+}
+
 int Utils::connect_wrapper(int sock, const sockaddr* addr, socklen_t slen) {
     int retry = 0;
     const int maxRetries = 4;
@@ -672,10 +686,7 @@ int Utils::connect_wrapper(int sock, const sockaddr* addr, socklen_t slen) {
 int Utils::createAndConnectToWorker(const std::string& host, int port, const std::string& masterIP,
                                     char* data, size_t dataLength, bool performHS) {
     int sockfd;
-    struct sockaddr_in serv_addr;
-    struct hostent hostEntry;
-    struct hostent *server = nullptr;
-    std::vector<char> hostBuffer(HOSTNAME_BUFFER_SIZE);
+    struct sockaddr_in serv_addr = {};
 
     sockfd = socket(AF_INET, SOCK_STREAM, 0);
     if (sockfd < 0) {
@@ -689,17 +700,11 @@ int Utils::createAndConnectToWorker(const std::string& host, int port, const std
         actualHost = Utils::split(actualHost, '@')[1];
     }
 
-    if (int hostError = 0;
-        gethostbyname_r(actualHost.c_str(), &hostEntry, hostBuffer.data(), hostBuffer.size(), &server, &hostError) != 0
-            || server == nullptr) {
+    if (!resolveHost(actualHost, serv_addr)) {
         util_logger.error("ERROR, no host named " + host);
         close(sockfd);
         return -1;
     }
-
-    memset((char *)&serv_addr, 0, sizeof(serv_addr));
-    serv_addr.sin_family = AF_INET;
-    memcpy(&serv_addr.sin_addr.s_addr, server->h_addr, server->h_length);
     serv_addr.sin_port = htons(port);
 
     if (Utils::connect_wrapper(sockfd, (struct sockaddr *)&serv_addr, sizeof(serv_addr)) < 0) {
@@ -1718,8 +1723,7 @@ bool Utils::sendQueryPlanToWorker(const std::string& host, int port, const std::
     int sockfd;
     char data[FED_DATA_LENGTH + 1];
     static const int ACK_MESSAGE_SIZE = 1024;
-    struct sockaddr_in serv_addr;
-    struct hostent *server;
+    struct sockaddr_in serv_addr = {};
 
     sockfd = socket(AF_INET, SOCK_STREAM, 0);
 
@@ -1733,15 +1737,12 @@ bool Utils::sendQueryPlanToWorker(const std::string& host, int port, const std::
         actualHost = Utils::split(actualHost, '@')[1];
     }
 
-    server = gethostbyname(actualHost.c_str());
-    if (server == NULL) {
+    if (!resolveHost(actualHost, serv_addr)) {
         util_logger.error("ERROR, no host named " + host);
+        close(sockfd);
         return false;
     }
 
-    bzero((char *)&serv_addr, sizeof(serv_addr));
-    serv_addr.sin_family = AF_INET;
-    memcpy(&serv_addr.sin_addr.s_addr, server->h_addr, server->h_length);
     serv_addr.sin_port = htons(port);
     if (Utils::connect_wrapper(sockfd, (struct sockaddr *)&serv_addr, sizeof(serv_addr)) < 0) {
         return false;
@@ -1920,8 +1921,7 @@ bool Utils::sendSbsQueryPlanToWorker(std::string host, int port, std::string mas
       ", partitionId=" + std::to_string(partitionId) + ", query=" + query);
 
   int sockfd;
-  struct sockaddr_in serv_addr;
-  struct hostent *server;
+  struct sockaddr_in serv_addr = {};
   static const int ACK_MESSAGE_SIZE = 1024;
   char ack[ACK_MESSAGE_SIZE] = {0};
 
@@ -1941,17 +1941,12 @@ bool Utils::sendSbsQueryPlanToWorker(std::string host, int port, std::string mas
     host = Utils::split(host, '@')[1];
     util_logger.debug("Resolved host: " + host);
   }
-  server = gethostbyname(host.c_str());
-  if (server == NULL) {
+  if (!resolveHost(host, serv_addr)) {
     util_logger.error("No host named " + host);
     close(sockfd);
     return false;
   }
 
-  bzero((char *)&serv_addr, sizeof(serv_addr));
-  serv_addr.sin_family = AF_INET;
-  bcopy((char *)server->h_addr, (char *)&serv_addr.sin_addr.s_addr,
-        server->h_length);
   serv_addr.sin_port = htons(port);
 
   util_logger.debug("Attempting to connect to " +

@@ -133,6 +133,12 @@ class Utils {
 
   static std::string checkFlag(std::string flagPath);
 
+  /**
+   * Sets the family and the IP address of address to those of host. Unlike gethostbyname, several threads can use it
+   * at the same time. Returns false if the host is unknown.
+   */
+  static bool resolveHost(const std::string& host, sockaddr_in& address);
+
   static int connect_wrapper(int sock, const sockaddr* addr, socklen_t slen);
         int createAndConnectToWorker(const std::string&host, int port, const std::string&masterIP,
             char*data, size_t dataLength, bool performHS);

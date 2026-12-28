@@ -13,6 +13,13 @@ limitations under the License.
 
 #include "../../../src/util/Utils.h"
 
+#include <arpa/inet.h>
+
+#include <atomic>
+#include <string>
+#include <thread>
+#include <vector>
+
 #include "gtest/gtest.h"
 
 std::string testSample =
@@ -87,4 +94,23 @@ TEST(UtilsTest, TestGetGraphIDFromFileName) {
     ASSERT_EQ(Utils::getGraphIDFromFileName("g12_notes.txt"), "");
     ASSERT_EQ(Utils::getGraphIDFromFileName("graph1_part0_nodes.dict"), "");
     ASSERT_EQ(Utils::getGraphIDFromFileName("catalog.txt"), "");
+}
+
+TEST(UtilsTest, TestResolveHostFromManyThreads) {
+    std::atomic<int> wrong{0};
+    std::vector<std::thread> threads;
+    for (int t = 1; t <= 16; t++) {
+        threads.emplace_back([t, &wrong] {
+            const std::string host = "127.0.0." + std::to_string(t);
+            for (int i = 0; i < 2000; i++) {
+                sockaddr_in address = {};
+                if (!Utils::resolveHost(host, address) || address.sin_addr.s_addr != inet_addr(host.c_str())) wrong++;
+            }
+        });
+    }
+    for (auto& thread : threads) thread.join();
+    ASSERT_EQ(wrong, 0);
+
+    sockaddr_in address = {};
+    ASSERT_FALSE(Utils::resolveHost("no-such-host.invalid", address));
 }

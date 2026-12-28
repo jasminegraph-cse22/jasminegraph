@@ -659,8 +659,7 @@ json SemanticBeamSearch::callRemoteExpansion(
   std::string host = this->workerList[partitionId].hostname;
   int port = workerList[partitionId].port;
   char data[FED_DATA_LENGTH + 1];
-  struct sockaddr_in serv_addr;
-  struct hostent* server;
+  struct sockaddr_in serv_addr = {};
 
   semantic_beam_search_logger.debug("Preparing to create socket for host: " +
                                    host + ", port: " + std::to_string(port));
@@ -678,17 +677,12 @@ json SemanticBeamSearch::callRemoteExpansion(
   }
 
   semantic_beam_search_logger.debug("Resolving host: " + host);
-  server = gethostbyname(host.c_str());
-  if (!server) {
+  if (!Utils::resolveHost(host, serv_addr)) {
     semantic_beam_search_logger.error("ERROR, no host named " + host);
+    close(sockfd);
     return json();
   }
 
-  semantic_beam_search_logger.debug("Setting up server address struct");
-  bzero((char*)&serv_addr, sizeof(serv_addr));
-  serv_addr.sin_family = AF_INET;
-  bcopy((char*)server->h_addr, (char*)&serv_addr.sin_addr.s_addr,
-        server->h_length);
   serv_addr.sin_port = htons(port);
 
   semantic_beam_search_logger.debug("Attempting to connect to " + host + ":" +
