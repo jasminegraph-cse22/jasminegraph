@@ -9,6 +9,7 @@ set(SOURCES
         k8s/K8sWorkerController_test.cpp
         metadb/SQLiteDBInterface_test.cpp
         performancedb/PerformanceSQLiteDBInterface_test.cpp
+        frontend/JobScheduler_test.cpp
         kafka/StreamRegistry_test.cpp
         knowledgegraph/TextChunker_test.cpp
         query/ThreadSafeBuffer_test.cpp

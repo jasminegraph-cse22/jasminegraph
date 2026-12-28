@@ -20,7 +20,6 @@ limitations under the License.
 #include "../factory/ExecutorFactory.h"
 
 Logger jobScheduler_Logger;
-std::priority_queue<JobRequest> jobQueue;
 std::vector<JobResponse> responseVector;
 std::map<std::string, JobResponse> responseMap;
 std::vector<std::future<void>> JobScheduler::intermRes;
@@ -34,13 +33,24 @@ JobScheduler::JobScheduler(SQLiteDBInterface *sqlite, PerformanceSQLiteDBInterfa
 
 JobScheduler::JobScheduler() {}
 
+JobScheduler::~JobScheduler() {
+    {
+        std::lock_guard<std::mutex> lock(jobQueueMutex);
+        stopping = true;
+    }
+    jobQueueChanged.notify_all();
+    if (schedulerThread.joinable()) {
+        schedulerThread.join();
+    }
+}
+
 void *startScheduler(void *dummyPt) {
     JobScheduler *refToScheduler = (JobScheduler *)dummyPt;
     PerformanceUtil::init();
     while (true) {
-        if (jobQueue.empty()) {
-            std::this_thread::sleep_for(std::chrono::seconds(Conts::SCHEDULER_SLEEP_TIME));
-            continue;
+        std::vector<JobRequest> waitingJobs = refToScheduler->takeWaitingJobs();
+        if (waitingJobs.empty()) {
+            return NULL;
         }
 
         jobScheduler_Logger.info("##JOB SCHEDULER## Jobs Available for Scheduling");
@@ -48,26 +58,20 @@ void *startScheduler(void *dummyPt) {
         std::vector<JobRequest> pendingHPJobList;
         std::vector<std::string> highPriorityGraphList;
 
-        while (!jobQueue.empty()) {
-            JobRequest request = jobQueue.top();
-
+        for (const JobRequest &request : waitingJobs) {
             if (request.getPriority() == Conts::HIGH_PRIORITY_DEFAULT_VALUE &&
                 (request.getJobType() == TRIANGLES || request.getJobType() == SHEEP_TRIANGLES)) {
                 pendingHPJobList.push_back(request);
                 highPriorityGraphList.push_back(request.getParameter(Conts::PARAM_KEYS::GRAPH_ID));
-                jobQueue.pop();
             } else if (request.getPriority() == Conts::HIGH_PRIORITY_DEFAULT_VALUE
                 && request.getJobType() == CYPHER) {
                 pendingHPJobList.push_back(request);
                 highPriorityGraphList.push_back(request.getParameter(Conts::PARAM_KEYS::GRAPH_ID));
-                jobQueue.pop();
             } else if (request.getPriority() == Conts::HIGH_PRIORITY_DEFAULT_VALUE
                 && request.getJobType() == SEMANTIC_BEAM_SEARCH) {
                 pendingHPJobList.push_back(request);
                 highPriorityGraphList.push_back(request.getParameter(Conts::PARAM_KEYS::GRAPH_ID));
-                jobQueue.pop();
             } else {
-                jobQueue.pop();
                 JobScheduler::processJob(request, refToScheduler->sqlite, refToScheduler->perfSqlite);
             }
         }
@@ -105,13 +109,10 @@ void *startScheduler(void *dummyPt) {
             JobScheduler::processJob(hpRequest, refToScheduler->sqlite, refToScheduler->perfSqlite);
         }
     }
-    return NULL;
 }
 
 void JobScheduler::init() {
-    pthread_t schedulerThread;
-    pthread_create(&schedulerThread, NULL, startScheduler, this);
-    pthread_detach(schedulerThread);
+    schedulerThread = std::thread(startScheduler, this);
 }
 
 void JobScheduler::processJob(JobRequest request, SQLiteDBInterface *sqlite, PerformanceSQLiteDBInterface *perfDB) {
@@ -128,7 +129,24 @@ void JobScheduler::executeJob(JobRequest request, SQLiteDBInterface *sqlite, Per
     abstractExecutor->execute();
 }
 
-void JobScheduler::pushJob(JobRequest jobDetails) { jobQueue.push(jobDetails); }
+void JobScheduler::pushJob(JobRequest jobDetails) {
+    {
+        std::lock_guard<std::mutex> lock(jobQueueMutex);
+        jobQueue.push(jobDetails);
+    }
+    jobQueueChanged.notify_one();
+}
+
+std::vector<JobRequest> JobScheduler::takeWaitingJobs() {
+    std::unique_lock<std::mutex> lock(jobQueueMutex);
+    jobQueueChanged.wait(lock, [this] { return stopping || !jobQueue.empty(); });
+    std::vector<JobRequest> jobs;
+    while (!stopping && !jobQueue.empty()) {
+        jobs.push_back(jobQueue.top());
+        jobQueue.pop();
+    }
+    return jobs;
+}
 
 JobResponse JobScheduler::getResult(JobRequest jobRequest) {
     JobResponse jobResponse;

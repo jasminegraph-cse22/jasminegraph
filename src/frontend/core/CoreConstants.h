@@ -15,12 +15,11 @@ limitations under the License.
 #define JASMINEGRAPH_CORECONSTANTS_H
 
 #include <map>
-#include <queue>
+#include <vector>
 
 #include "domain/JobRequest.h"
 #include "domain/JobResponse.h"
 
-extern std::priority_queue<JobRequest> jobQueue;
 extern std::vector<JobResponse> responseVector;
 extern std::map<std::string, JobResponse> responseMap;
 

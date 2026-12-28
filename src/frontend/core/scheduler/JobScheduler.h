@@ -15,8 +15,12 @@ limitations under the License.
 #define JASMINEGRAPH_JOBSCHEDULER_H
 
 #include <chrono>
+#include <condition_variable>
 #include <future>
+#include <mutex>
+#include <queue>
 #include <thread>
+#include <vector>
 
 #include "../../../metadb/SQLiteDBInterface.h"
 #include "../../../performance/metrics/PerformanceUtil.h"
@@ -31,6 +35,9 @@ class JobScheduler {
 
     JobScheduler();
 
+    /** Stops the scheduler thread. */
+    ~JobScheduler();
+
     void init();
 
     static void processJob(JobRequest request, SQLiteDBInterface *sqlite, PerformanceSQLiteDBInterface *perfDB);
@@ -39,11 +46,24 @@ class JobScheduler {
 
     void pushJob(JobRequest jobDetails);
 
+    /**
+     * Waits until there are jobs and removes all of them from the queue. Returns them with the highest priority
+     * first, or nothing if the scheduler is stopping.
+     */
+    std::vector<JobRequest> takeWaitingJobs();
+
     JobResponse getResult(JobRequest jobRequest);
 
     SQLiteDBInterface *sqlite;
     PerformanceSQLiteDBInterface *perfSqlite;
     static std::vector<std::future<void>> intermRes;
+
+ private:
+    std::priority_queue<JobRequest> jobQueue;
+    bool stopping = false;
+    std::mutex jobQueueMutex;  // protects jobQueue and stopping
+    std::condition_variable jobQueueChanged;
+    std::thread schedulerThread;
 };
 
 inline bool operator<(const JobRequest& lhs, const JobRequest& rhs) { return lhs.priority < rhs.priority; }
