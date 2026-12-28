@@ -1727,6 +1727,20 @@ bool Utils::sendQueryPlanToWorker(const std::string& host, int port, const std::
 
     sockfd = socket(AF_INET, SOCK_STREAM, 0);
 
+    // On every way out, close the connection and end the result if the worker did not. Otherwise the worker waits
+    // for a command on the open connection, and the reader of the buffer waits for the end of the result.
+    struct Connection {
+        int sockfd;
+        SharedBuffer &sharedBuffer;
+        bool finished;
+        ~Connection() {
+            if (!finished) {
+                sharedBuffer.add("-1");
+            }
+            close(sockfd);
+        }
+    } connection{sockfd, sharedBuffer, false};
+
     if (sockfd < 0) {
         util_logger.error("Cannot create socket");
         return false;
@@ -1739,7 +1753,6 @@ bool Utils::sendQueryPlanToWorker(const std::string& host, int port, const std::
 
     if (!resolveHost(actualHost, serv_addr)) {
         util_logger.error("ERROR, no host named " + host);
-        close(sockfd);
         return false;
     }
 
@@ -1753,7 +1766,6 @@ bool Utils::sendQueryPlanToWorker(const std::string& host, int port, const std::
                                    JasmineGraphInstanceProtocol::QUERY_START,
                                    JasmineGraphInstanceProtocol::QUERY_START_ACK)) {
         Utils::send_str_wrapper(sockfd, JasmineGraphInstanceProtocol::CLOSE);
-        close(sockfd);
         return false;
     }
 
@@ -1766,12 +1778,10 @@ bool Utils::sendQueryPlanToWorker(const std::string& host, int port, const std::
                                    converted_number,
                                    JasmineGraphInstanceProtocol::GRAPH_STREAM_C_length_ACK)) {
         Utils::send_str_wrapper(sockfd, JasmineGraphInstanceProtocol::CLOSE);
-        close(sockfd);
         return false;
                                    }
 
     if (!Utils::send_str_wrapper(sockfd, masterIP)) {
-        close(sockfd);
         return false;
     }
 
@@ -1784,12 +1794,10 @@ bool Utils::sendQueryPlanToWorker(const std::string& host, int port, const std::
                                    converted_number,
                                    JasmineGraphInstanceProtocol::GRAPH_STREAM_C_length_ACK)) {
         Utils::send_str_wrapper(sockfd, JasmineGraphInstanceProtocol::CLOSE);
-        close(sockfd);
         return false;
     }
 
     if (!Utils::send_str_wrapper(sockfd, to_string(graphID))) {
-        close(sockfd);
         return false;
     }
 
@@ -1803,12 +1811,10 @@ bool Utils::sendQueryPlanToWorker(const std::string& host, int port, const std::
                                       converted_number,
                                       JasmineGraphInstanceProtocol::GRAPH_STREAM_C_length_ACK)) {
         Utils::send_str_wrapper(sockfd, JasmineGraphInstanceProtocol::CLOSE);
-        close(sockfd);
         return false;
     }
 
     if (!Utils::send_str_wrapper(sockfd, to_string(partitionId))) {
-        close(sockfd);
         return false;
     }
 
@@ -1822,12 +1828,10 @@ bool Utils::sendQueryPlanToWorker(const std::string& host, int port, const std::
                                       converted_number,
                                       JasmineGraphInstanceProtocol::GRAPH_STREAM_C_length_ACK)) {
         Utils::send_str_wrapper(sockfd, JasmineGraphInstanceProtocol::CLOSE);
-        close(sockfd);
         return false;
     }
 
     if (!Utils::send_str_wrapper(sockfd, message)) {
-        close(sockfd);
         return false;
     }
 
@@ -1847,12 +1851,10 @@ bool Utils::sendQueryPlanToWorker(const std::string& host, int port, const std::
                                       converted_number,
                                       JasmineGraphInstanceProtocol::GRAPH_STREAM_C_length_ACK)) {
         Utils::send_str_wrapper(sockfd, JasmineGraphInstanceProtocol::CLOSE);
-        close(sockfd);
         return false;
     }
 
     if (!Utils::send_str_wrapper(sockfd, traceContext)) {
-        close(sockfd);
         return false;
     }
     util_logger.debug("Sent trace context: " + traceContext);
@@ -1865,7 +1867,7 @@ bool Utils::sendQueryPlanToWorker(const std::string& host, int port, const std::
         std::string start_msg(start);
         if (JasmineGraphInstanceProtocol::QUERY_DATA_START != start_msg) {
             util_logger.error("Error while receiving start command: " + start_msg);
-            break;
+            return false;
         }
         send(sockfd, JasmineGraphInstanceProtocol::QUERY_DATA_ACK.c_str(),
              JasmineGraphInstanceProtocol::QUERY_DATA_ACK.length(), 0);
@@ -1889,7 +1891,7 @@ bool Utils::sendQueryPlanToWorker(const std::string& host, int port, const std::
             ssize_t ret = recv(sockfd, &data[received], content_length - received, 0);
             if (ret <= 0) {
                 util_logger.error("Error receiving request string");
-                break;
+                return false;
             }
             received += ret;
         }
@@ -1903,6 +1905,7 @@ bool Utils::sendQueryPlanToWorker(const std::string& host, int port, const std::
         }
 
         if (data == "-1") {
+            connection.finished = true;
             sharedBuffer.add(data);
             break;
         }

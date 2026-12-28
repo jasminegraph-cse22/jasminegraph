@@ -53,7 +53,7 @@ limitations under the License.
 
 using namespace std;
 
-#define PENDING_CONNECTION_QUEUE_SIZE 10
+#define PENDING_CONNECTION_QUEUE_SIZE 128
 #define DATA_BUFFER_SIZE (INSTANCE_DATA_LENGTH + 1)
 #define CHUNK_OFFSET (INSTANCE_DATA_LENGTH - 10)
 
@@ -519,8 +519,7 @@ void* instanceservicesession(void* dummyPt) {
         if (!loop_exit) {
             cmd = Utils::read_str_wrapper(connFd, data, INSTANCE_DATA_LENGTH, true);
             if (cmd.empty()) {
-                sleep(1);
-                continue;
+                break;
             }
             cmd = Utils::trim_copy(cmd);
             instance_logger.debug("Received cmd : " + cmd);
@@ -588,7 +587,7 @@ void JasmineGraphInstanceService::run(string masterHost, string host, int server
         char data[DATA_BUFFER_SIZE];
         string line = Utils::read_str_wrapper(connFd, data, INSTANCE_DATA_LENGTH, true);
         if (line.empty()) {
-            sleep(1);
+            close(connFd);
             continue;
         }
         line = Utils::trim_copy(line);

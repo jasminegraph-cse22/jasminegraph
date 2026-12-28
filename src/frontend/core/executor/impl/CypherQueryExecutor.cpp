@@ -141,6 +141,7 @@ void CypherQueryExecutor::execute() {
         bufferPool.emplace_back(std::make_unique<SharedBuffer>(MASTER_BUFFER_SIZE));
     }
 
+    std::atomic<bool> workerFailed{false};
     std::vector<std::thread> workerThreads;
     int count = 0;
     {
@@ -155,7 +156,7 @@ void CypherQueryExecutor::execute() {
                     doCypherQuery,
                     worker.hostname, worker.port,
                     masterIP, std::stoi(graphId), count,
-                    queryPlan, std::ref(*bufferPool[count]), masterTraceContext);
+                    queryPlan, std::ref(*bufferPool[count]), std::ref(workerFailed), masterTraceContext);
             }
             count++;
         }
@@ -355,6 +356,12 @@ void CypherQueryExecutor::execute() {
             thread.join();
         }
     }
+    if (workerFailed) {
+        std::string error = "Error: a worker did not answer, so the result is incomplete" +
+                            Conts::CARRIAGE_RETURN_NEW_LINE;
+        cypher_logger.error(error);
+        result_wr = write(connFd, error.c_str(), error.length());
+    }
     cypher_logger.info("###CYPHER-QUERY-EXECUTOR### Executing Query : Completed");
 
     workerResponded = true;
@@ -392,11 +399,15 @@ void CypherQueryExecutor::execute() {
 
 void CypherQueryExecutor::doCypherQuery(const std::string& host, int port, const std::string& masterIP, int graphID,
                                                int PartitionId, const std::string& message, SharedBuffer &sharedBuffer,
+                                               std::atomic<bool> &workerFailed,
                                                const std::string& masterTraceContext) {
     OTEL_TRACE_OPERATION(OTelTraceOperations::WORKER_COMMUNICATION + host +
                          OTelTraceOperations::PARTITION + std::to_string(PartitionId));
 
-    Utils::sendQueryPlanToWorker(host, port, masterIP, graphID, PartitionId, message, sharedBuffer, masterTraceContext);
+    if (!Utils::sendQueryPlanToWorker(host, port, masterIP, graphID, PartitionId, message, sharedBuffer,
+                                      masterTraceContext)) {
+        workerFailed = true;
+    }
 }
 
 

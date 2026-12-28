@@ -13,6 +13,8 @@ limitations under the License.
 
 #ifndef CYPHERQUERYEXECUTOR_H
 #define CYPHERQUERYEXECUTOR_H
+#include <atomic>
+
 #include "../AbstractExecutor.h"
 
 class CypherQueryExecutor : public AbstractExecutor{
@@ -22,6 +24,7 @@ class CypherQueryExecutor : public AbstractExecutor{
     CypherQueryExecutor(SQLiteDBInterface *db, PerformanceSQLiteDBInterface *perfDb, JobRequest jobRequest);
     static void doCypherQuery(const std::string& host, int port, const std::string& masterIP, int graphID,
                                                int partitionId, const std::string& message, SharedBuffer &sharedBuffer,
+                                               std::atomic<bool> &workerFailed,
                                                const std::string& masterTraceContext = "");
     void execute() override;
     static int getUid();
