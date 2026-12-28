@@ -143,8 +143,12 @@ void InstanceStreamHandler::threadFunction(const std::string& graphIdentifier) {
                                         " on thread (thread_local fstreams will be set here)");
             loadStreamingStore(graphId, partitionId, incrementalLocalStoreMap);
             ownedStoreKeys_.insert(graphIdentifier);
+            localStore = incrementalLocalStoreMap[graphIdentifier];
+        } else {
+            // Another thread opened the store, so open the files for this one and read the current index
+            localStore = incrementalLocalStoreMap[graphIdentifier];
+            localStore->setNodeManger(new NodeManager(localStore->gc));
         }
-        localStore = incrementalLocalStoreMap[graphIdentifier];
     }
     instance_stream_logger.info("[PROC THREAD] Processing thread ready for " + graphIdentifier);
 

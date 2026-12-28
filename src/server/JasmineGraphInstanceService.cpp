@@ -915,6 +915,32 @@ JasmineGraphIncrementalLocalStore* JasmineGraphInstanceService::loadStreamingSto
     return jasmineGraphStreamingLocalStore;
 }
 
+/** Returns the open store of a partition for a query, and opens it first if needed. Do not use its node manager: it
+ * may be null, belong to a running build or be out of date.
+ */
+static JasmineGraphIncrementalLocalStore* getStoreForQuery(
+    const std::string& graphId, const std::string& partitionId,
+    std::map<std::string, JasmineGraphIncrementalLocalStore*>& incrementalLocalStoreMap, bool needsEmbeddings) {
+    std::lock_guard<std::mutex> guard(InstanceStreamHandler::mapLock_);
+    NodeManager* buildNodeManager = nullptr;
+    auto it = incrementalLocalStoreMap.find(graphId + "_" + partitionId);
+    if (it != incrementalLocalStoreMap.end()) {
+        if (it->second->embedNode || !needsEmbeddings) {
+            return it->second;
+        }
+        buildNodeManager = it->second->nm;  // a build that opened the store without embeddings may still need it
+    }
+
+    JasmineGraphIncrementalLocalStore* store = JasmineGraphInstanceService::loadStreamingStore(
+        graphId, partitionId, incrementalLocalStoreMap, NodeManager::FILE_MODE, needsEmbeddings);
+    // Do not keep the index that was read now. The graph may grow, and closing the store would write the old index
+    // over the new one.
+    NodeManager::closeFiles();
+    delete store->nm;
+    store->nm = buildNodeManager;
+    return store;
+}
+
 void JasmineGraphInstanceService::loadLocalStore(
     const std::string& graphId, const std::string& partitionId,
     std::map<std::string, JasmineGraphHashMapLocalStore, std::less<>> &graphDBMapLocalStores) {
@@ -3436,6 +3462,8 @@ static void streaming_triangles_command(
             graphID, partitionId, incrementalLocalStoreMap, NodeManager::FILE_MODE, false);
     } else {
         incrementalLocalStoreInstance = incrementalLocalStoreMap[graphIdentifier];
+        // Another thread opened the store, so open the files for this one and read the current index
+        incrementalLocalStoreInstance->setNodeManger(new NodeManager(incrementalLocalStoreInstance->gc));
     }
     storeMapLock.unlock();
 
@@ -6028,16 +6056,8 @@ static void query_start_command(int connFd, InstanceHandler& instanceHandler,
     std::thread perfThread = std::thread(&PerformanceUtil::collectPerformanceStatistics);
     perfThread.detach();
 
-    JasmineGraphIncrementalLocalStore* incrementalLocalStoreInstance;
-    string graphIdentifier = "g" + graphId + "_p" + partition;
-    std::unique_lock<std::mutex> storeMapLock(InstanceStreamHandler::mapLock_);
-    if (incrementalLocalStoreMap.find(graphIdentifier) == incrementalLocalStoreMap.end()) {
-        incrementalLocalStoreInstance =
-            JasmineGraphInstanceService::loadStreamingStore(graphId, partition, incrementalLocalStoreMap, "app", false);
-    } else {
-        incrementalLocalStoreInstance = incrementalLocalStoreMap[graphIdentifier];
-    }
-    storeMapLock.unlock();
+    JasmineGraphIncrementalLocalStore* incrementalLocalStoreInstance =
+        getStoreForQuery(graphId, partition, incrementalLocalStoreMap, false);
 
     content_length = 0;
     instance_logger.info("Waiting for content length");
@@ -6107,7 +6127,6 @@ static void query_start_command(int connFd, InstanceHandler& instanceHandler,
         return;
     }
     instance_logger.debug("Sent CRLF string to mark the end");
-    NodeManager::closeFiles();
 }
 
 static void semantic_beam_search(
@@ -6184,18 +6203,8 @@ static void semantic_beam_search(
       std::thread(&PerformanceUtil::collectPerformanceStatistics);
   perfThread.detach();
 
-  JasmineGraphIncrementalLocalStore *incrementalLocalStoreInstance;
-  string graphIdentifier = "g" + graphId + "_p" + partition;
-  std::unique_lock<std::mutex> storeMapLock(InstanceStreamHandler::mapLock_);
-  if (incrementalLocalStoreMap.find(graphIdentifier) ==
-      incrementalLocalStoreMap.end()) {
-    incrementalLocalStoreInstance =
-        JasmineGraphInstanceService::loadStreamingStore(
-            graphId, partition, incrementalLocalStoreMap, "app", true);
-  } else {
-    incrementalLocalStoreInstance = incrementalLocalStoreMap[graphIdentifier];
-  }
-  storeMapLock.unlock();
+  JasmineGraphIncrementalLocalStore *incrementalLocalStoreInstance =
+      getStoreForQuery(graphId, partition, incrementalLocalStoreMap, true);
 
   content_length = 0;
   instance_logger.info("Waiting for content length");
@@ -6283,7 +6292,6 @@ static void semantic_beam_search(
 
   // Queries run at the same time and a graph may still be growing, so each query reads the files with its own
   // NodeManager instead of sharing the one in the store. Its files belong to this thread.
-  NodeManager::closeFiles();  // opened by this thread if it has just loaded the store
   NodeManager nodeManager(incrementalLocalStoreInstance->gc);
   SemanticBeamSearch semanticBeamSearch(
       incrementalLocalStoreInstance->faissNodeStore, incrementalLocalStoreInstance->faissEdgeStore,
@@ -6700,16 +6708,8 @@ static void sub_query_start_command(int connFd, InstanceHandler& instanceHandler
         return;
     }
 
-    JasmineGraphIncrementalLocalStore* incrementalLocalStoreInstance;
-    string graphIdentifier = "g" + graphId + "_p" + partition;
-    std::unique_lock<std::mutex> storeMapLock(InstanceStreamHandler::mapLock_);
-    if (incrementalLocalStoreMap.find(graphIdentifier) == incrementalLocalStoreMap.end()) {
-        incrementalLocalStoreInstance =
-            JasmineGraphInstanceService::loadStreamingStore(graphId, partition, incrementalLocalStoreMap, "app", false);
-    } else {
-        incrementalLocalStoreInstance = incrementalLocalStoreMap[graphIdentifier];
-    }
-    storeMapLock.unlock();
+    JasmineGraphIncrementalLocalStore* incrementalLocalStoreInstance =
+        getStoreForQuery(graphId, partition, incrementalLocalStoreMap, false);
 
     content_length = 0;
     instance_logger.info("Waiting for content length");
