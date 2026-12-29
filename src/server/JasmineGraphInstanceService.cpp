@@ -6329,6 +6329,12 @@ static void semantic_beam_search(
 static void graphrag_command(int connFd, InstanceHandler& instanceHandler,
                              std::map<std::string, JasmineGraphIncrementalLocalStore*>& incrementalLocalStoreMap,
                              bool* loop_exit_p) {
+    // The master waits for this before it sends the fields. Otherwise they could arrive together with the command.
+    if (!Utils::send_str_wrapper(connFd, JasmineGraphInstanceProtocol::OK)) {
+        *loop_exit_p = true;
+        return;
+    }
+
     AgentRequestContext agentRequestCtx;
 
     char buffer[INSTANCE_DATA_LENGTH];

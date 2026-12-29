@@ -16,6 +16,7 @@ set(SOURCES
         nativestore/NodeManager_test.cpp
         query/ThreadSafeBuffer_test.cpp
         rag/Responder_test.cpp
+        server/InstanceService_test.cpp
         vectorstore/FaissIndex_test.cpp
         query/IntraPartitionParallelExecutor_test.cpp)
 

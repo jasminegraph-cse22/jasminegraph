@@ -124,7 +124,11 @@ void AgentPlanExecutor::execute() {
     }
 
     // Protocol sequence
-    Utils::send_str_wrapper(sockfd, "initiate-agent-plan");
+    if (!Utils::sendExpectResponse(sockfd, buffer, INSTANCE_DATA_LENGTH, JasmineGraphInstanceProtocol::AGENT_PLAN,
+                                   JasmineGraphInstanceProtocol::OK)) {
+        close(sockfd);
+        throw std::runtime_error("Worker did not accept the agent plan command");
+    }
     sendField("graphId", graphId);
     sendField("masterIp", masterIP);
     sendField("query", query);
