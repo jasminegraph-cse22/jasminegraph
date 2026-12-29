@@ -38,10 +38,12 @@ class NodeManager {
     unsigned long INDEX_KEY_SIZE = 6;  // Size of an index key entry in bytes
     std::string indexDBPath;
     std::string edgeIndexDBPath;
+    pid_t indexChangedBy = 0;  // Process that added nodes or edges, 0 if none did
 
     std::unordered_map<std::string, unsigned int> readNodeIndex();
     std::unordered_map<std::string, unsigned int> readEdgeIndex();
     void addNodeIndex(std::string nodeId, unsigned int nodeIndex);
+    void writeIndex(const std::string &path, const std::unordered_map<std::string, unsigned int> &index);
 
  public:
     void persistNodeIndex();

@@ -14,9 +14,14 @@ limitations under the License.
 #include "NodeManager.h"
 
 #include <sys/stat.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 
+#include <algorithm>
+#include <cstdio>
 #include <exception>
 #include <mutex>
+#include <vector>
 
 #include "../util/Utils.h"
 #include "../util/logger/Logger.h"
@@ -342,6 +347,7 @@ RelationBlock *NodeManager::addCentralEdge(std::pair<std::string, std::string> e
     NodeBlock *sourceNode = this->addNode(edge.first);
     NodeBlock *destNode = this->addNode(edge.second);
     RelationBlock *newRelation = this->addCentralRelation(*sourceNode, *destNode);
+    this->indexChangedBy = getpid();  // the caller adds the edge to the edge index
     if (newRelation) {
         newRelation->setDestination(destNode);
         newRelation->setSource(sourceNode);
@@ -356,6 +362,7 @@ RelationBlock *NodeManager::addCentralEdge(std::pair<std::string, std::string> e
 
 void NodeManager::addNodeIndex(std::string nodeId, unsigned int nodeIndex) {
     this->nodeIndex.insert({nodeId, this->nextNodeIndex});
+    this->indexChangedBy = getpid();
 
     std::ofstream index_db(indexDBPath, std::ios::app | std::ios::binary);
     if (index_db.is_open()) {
@@ -475,65 +482,39 @@ NodeBlock *NodeManager::get(unsigned int nodeIndex, const std::string& nodeId) {
 }
 
 
-void NodeManager::persistNodeIndex() {
-    std::ofstream index_db(indexDBPath, std::ios::binary | std::ios::trunc);
+void NodeManager::persistNodeIndex() { writeIndex(indexDBPath, this->nodeIndex); }
+
+void NodeManager::persistEdgeIndex() { writeIndex(edgeIndexDBPath, this->edgeIndex); }
+
+void NodeManager::writeIndex(const std::string &path, const std::unordered_map<std::string, unsigned int> &index) {
+    // Queries read the index at any time, so replace it in one step instead of emptying and refilling it
+    const std::string tempPath = path + ".tmp" + std::to_string(syscall(SYS_gettid));
+    std::ofstream index_db(tempPath, std::ios::binary | std::ios::trunc);
     if (!index_db.is_open()) {
-        node_manager_logger.error("Failed to open index DB file");
+        node_manager_logger.error("Failed to open index DB file " + tempPath);
         return;
     }
 
-    for (const auto &nodeMap : this->nodeIndex) {
-        const std::string &key = nodeMap.first;
-
-        if (key.length() >= NodeManager::INDEX_KEY_SIZE) {
-            node_manager_logger.error(
-                "Node label/ID too long (" + std::to_string(key.length()) +
-                "), max allowed is " + std::to_string(NodeManager::INDEX_KEY_SIZE - 1));
-            continue;  // or throw
+    std::vector<char> keyBlock(INDEX_KEY_SIZE);
+    for (const auto &entry : index) {
+        const std::string &key = entry.first;
+        if (key.length() >= INDEX_KEY_SIZE) {
+            node_manager_logger.error("Node/Edge ID too long (" + std::to_string(key.length()) + "), max allowed is " +
+                                      std::to_string(INDEX_KEY_SIZE - 1));
+            continue;
         }
 
-        char nodeIDC[NodeManager::INDEX_KEY_SIZE] = {0};
-        std::memcpy(nodeIDC, key.c_str(), key.length());
-
-        index_db.write(nodeIDC, NodeManager::INDEX_KEY_SIZE);
-
-        unsigned int nodeBlockIndex = nodeMap.second;
-        index_db.write(reinterpret_cast<char *>(&nodeBlockIndex), sizeof(nodeBlockIndex));
-
-        node_manager_logger.debug(
-            "Writing node index --> Node key = " + key +
-            " value " + std::to_string(nodeBlockIndex));
+        std::fill(keyBlock.begin(), keyBlock.end(), 0);
+        std::copy(key.begin(), key.end(), keyBlock.begin());
+        index_db.write(keyBlock.data(), keyBlock.size());
+        index_db.write(reinterpret_cast<const char *>(&entry.second), sizeof(entry.second));
     }
 
     index_db.close();
-}
-
-void NodeManager::persistEdgeIndex() {
-    std::ofstream index_db(edgeIndexDBPath, std::ios::trunc | std::ios::binary);
-    if (index_db.is_open()) {
-        if (this->edgeIndex.size() > 0 && (this->edgeIndex.begin()->first.length() > NodeManager::INDEX_KEY_SIZE)) {
-            node_manager_logger.error("Edge label/ID is longer ( " +
-                                      std::to_string(this->edgeIndex.begin()->first.length()) +
-                                      " ) than the index key size " + std::to_string(NodeManager::INDEX_KEY_SIZE));
-            node_manager_logger.error("Edge label/ID is longer than the index key size!");
-        }
-
-        for (const auto &edgeMap : this->edgeIndex) {
-            char edgeIDC[NodeManager::INDEX_KEY_SIZE] = {0};  // Initialize with null chars
-            std::strcpy(edgeIDC, edgeMap.first.c_str());
-            index_db.write(edgeIDC, sizeof(edgeIDC));
-
-            unsigned int edgeBlockIndex = edgeMap.second;
-            index_db.write(reinterpret_cast<char *>(&edgeBlockIndex), sizeof(unsigned int));
-
-            node_manager_logger.debug("Writing edge index --> Edge key = " + std::string(edgeIDC) +
-                                      " value = " + std::to_string(edgeBlockIndex));
-        }
-    } else {
-        node_manager_logger.error("Error while opening the edge index DB for writing: " + edgeIndexDBPath);
+    if (index_db.fail() || std::rename(tempPath.c_str(), path.c_str()) != 0) {
+        node_manager_logger.error("Failed to write index DB file " + path);
+        std::remove(tempPath.c_str());
     }
-
-    index_db.close();
 }
 
 /**
@@ -653,11 +634,14 @@ std::map<long, long> NodeManager::getDistributionMap() {
  *
  * When closing the node manager,
  * It closes all the open databases and persist the node index in-memory hash map to node index database
+ * Processes that handle requests inherit a copy of the indexes, so only the process that changed them writes them
  *
  * **/
 void NodeManager::close() {
-    this->persistNodeIndex();
-    this->persistEdgeIndex();
+    if (indexChangedBy == getpid()) {
+        this->persistNodeIndex();
+        this->persistEdgeIndex();
+    }
     closeFiles();
 }
 

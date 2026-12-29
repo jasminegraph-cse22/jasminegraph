@@ -19,6 +19,7 @@ The engine operates on pre-structured binary database files scoped per partition
 * **Index Files**:
   * `_nodes.index.db`: Maps external string node IDs to contiguous integer block indices (`nodeIndex`).
   * `_edgeIndex.db`: Tracks edge sequential indices (`edgeIndex`).
+  * Queries in other processes read these files at any time. Only the process that added nodes or edges may rewrite them, and it MUST replace the file with a rename (`writeIndex`) instead of truncating it.
 
 ### 2.2 Relationship Storage (`RelationBlock.h`)
 * **`RelationBlock` (`_relations.db` and `_central_relations.db`)**:

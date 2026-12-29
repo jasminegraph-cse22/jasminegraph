@@ -6987,6 +6987,7 @@ static void processFile(string fileName, bool isLocal, InstanceStreamHandler& ha
         localStore->faissNodeStore->save();
         localStore->faissEdgeStore->save();
     }
+    nm->persistEdgeIndex();  // new nodes are already in the node index file
     delete NodeBlock::nodesDB;
     file.close();
     instance_logger.info("Finished processing file: " + filePath);
