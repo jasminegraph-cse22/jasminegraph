@@ -14,6 +14,9 @@ limitations under the License.
 #include "../../../src/util/Utils.h"
 
 #include <arpa/inet.h>
+#include <netdb.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include <atomic>
 #include <string>
@@ -113,4 +116,38 @@ TEST(UtilsTest, TestResolveHostFromManyThreads) {
 
     sockaddr_in address = {};
     ASSERT_FALSE(Utils::resolveHost("no-such-host.invalid", address));
+}
+
+TEST(UtilsTest, TestResolveHostInForkedProcess) {
+    std::atomic<bool> stop{false};
+    std::vector<std::thread> lookups;
+    for (int i = 0; i < 4; i++) {
+        lookups.emplace_back([&stop]() {
+            hostent entry;
+            hostent* result;
+            char buffer[4096];
+            int error;
+            while (!stop) {
+                gethostbyname_r("127.0.0.1", &entry, buffer, sizeof(buffer), &result, &error);
+            }
+        });
+    }
+
+    int hanging = 0;
+    for (int i = 0; i < 300 && hanging == 0; i++) {
+        pid_t pid = fork();
+        if (pid == 0) {
+            alarm(5);  // ends this process if it waits for a lock that nobody will release
+            sockaddr_in address = {};
+            _exit(Utils::resolveHost("127.0.0.1", address) ? 0 : 1);
+        }
+        int status = 0;
+        waitpid(pid, &status, 0);
+        hanging += status != 0;
+    }
+    stop = true;
+    for (auto& lookup : lookups) {
+        lookup.join();
+    }
+    ASSERT_EQ(hanging, 0);
 }

@@ -615,6 +615,12 @@ std::string Utils::checkFlag(std::string flagPath) {
 }
 
 bool Utils::resolveHost(const std::string& host, sockaddr_in& address) {
+    // An IP address needs no lookup. A lookup takes a lock, which stays locked forever in a process that was forked
+    // while another thread held it.
+    if (inet_pton(AF_INET, host.c_str(), &address.sin_addr) == 1) {
+        address.sin_family = AF_INET;
+        return true;
+    }
     struct hostent hostEntry;
     struct hostent* server = nullptr;
     std::vector<char> buffer(HOSTNAME_BUFFER_SIZE);
