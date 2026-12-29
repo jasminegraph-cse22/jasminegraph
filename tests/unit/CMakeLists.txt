@@ -11,6 +11,7 @@ set(SOURCES
         performancedb/PerformanceSQLiteDBInterface_test.cpp
         frontend/JobScheduler_test.cpp
         kafka/StreamRegistry_test.cpp
+        knowledgegraph/Pipeline_test.cpp
         knowledgegraph/TextChunker_test.cpp
         nativestore/NodeManager_test.cpp
         query/ThreadSafeBuffer_test.cpp

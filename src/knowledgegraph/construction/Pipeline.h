@@ -77,7 +77,7 @@ class Pipeline {
     void extractTuples(std::string host, int port, std::string masterIP, int graphID, int partitionId,
     std::queue<Chunk>& dataBuffer, SharedBuffer& sharedBuffer);
 
-    hdfsFS fileSystem;
+    hdfsFS fileSystem = nullptr;  // stays null when the file is local
 
     std::string filePath;
     std::queue<Chunk> dataBuffer;
