@@ -6320,9 +6320,8 @@ static void semantic_beam_search(
   }
   NodeManager::closeFiles();
   instance_logger.debug("Sent CRLF string to mark the end");
+  // The session closes connFd. Closing it here too could close a file that another search has opened in the meantime.
   *loop_exit_p = true;
-
-  close(connFd);
 }
 
 
