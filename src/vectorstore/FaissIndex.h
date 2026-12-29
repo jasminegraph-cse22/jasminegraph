@@ -28,7 +28,7 @@ class FaissIndex {
 
   faiss::idx_t add(const std::vector<float>& embedding);
 
-  // Search returns (id, distance)
+  // Search returns (id, distance) of up to k embeddings that belong to a node, the closest first
   std::vector<std::pair<faiss::idx_t, float>> search(
       const std::vector<float>& query, int k);
 

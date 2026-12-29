@@ -18,6 +18,7 @@ limitations under the License.
 #include <faiss/IndexIVFPQ.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
@@ -84,6 +85,12 @@ faiss::idx_t FaissIndex::add(const std::vector<float>& embedding,
     try {
         std::unique_lock<std::mutex> lock(mtx);
 
+        // A second embedding would leave the first one in the index without a node
+        auto existing = nodeIdToEmbeddingIdMap.find(nodeId);
+        if (existing != nodeIdToEmbeddingIdMap.end()) {
+            return existing->second;
+        }
+
         faiss::idx_t new_id = index->ntotal;
         faiss_index_logger.debug("[FaissIndex] Adding new embedding with nodeId: " +
                                  nodeId + ", assigned id: " + std::to_string(new_id));
@@ -108,13 +115,21 @@ std::vector<std::pair<faiss::idx_t, float>> FaissIndex::search(
     throw std::runtime_error("Query dimension mismatch!");
   }
 
-  std::vector<faiss::idx_t> indices(k);
-  std::vector<float> distances(k);
   std::lock_guard<std::mutex> lock(mtx);
-  index->search(1, query.data(), k, distances.data(), indices.data());
+  // Older indexes can have embeddings without a node. Search for that many more, so that k others remain.
+  const faiss::idx_t withNode = embeddingIdToNodeIdMap.size();
+  const faiss::idx_t count = std::min(index->ntotal, k + std::max<faiss::idx_t>(0, index->ntotal - withNode));
   std::vector<std::pair<faiss::idx_t, float>> results;
-  for (int i = 0; i < k; i++) {
-    results.emplace_back(indices[i], distances[i]);
+  if (count <= 0) {
+    return results;
+  }
+  std::vector<faiss::idx_t> indices(count);
+  std::vector<float> distances(count);
+  index->search(1, query.data(), count, distances.data(), indices.data());
+  for (faiss::idx_t i = 0; i < count && results.size() < static_cast<size_t>(k); i++) {
+    if (embeddingIdToNodeIdMap.find(indices[i]) != embeddingIdToNodeIdMap.end()) {
+      results.emplace_back(indices[i], distances[i]);
+    }
   }
   return results;
 }

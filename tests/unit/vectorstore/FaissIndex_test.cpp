@@ -63,3 +63,35 @@ TEST_F(FaissIndexTest, ForkedProcessWritesAnIndexItChanged) {
     ASSERT_TRUE(filesExist());
     ASSERT_EQ(FaissIndex::getInstance(2, path)->getEmbeddingById("b"), std::vector<float>({3, 4}));
 }
+
+TEST_F(FaissIndexTest, NodeKeepsItsFirstEmbedding) {
+    FaissIndex* index = FaissIndex::getInstance(2, path);
+    ASSERT_EQ(index->add({1, 2}, "a"), 0);
+    ASSERT_EQ(index->add({3, 4}, "a"), 0);
+    ASSERT_EQ(index->search({3, 4}, 5).size(), 1);
+}
+
+TEST_F(FaissIndexTest, SearchSkipsEmbeddingsWithoutNode) {
+    FaissIndex* index = FaissIndex::getInstance(2, path);
+    index->add({1, 1}, "a");
+    index->add({2, 2}, "b");
+    index->add({3, 3}, "c");
+    index->save();
+    FaissIndex::dropInstances(path);
+
+    // Leave only b and c in the map, like an index in which the first embedding lost its node
+    std::ofstream map(path + ".map", std::ios::binary);
+    auto writeNumber = [&map](size_t number) { map.write(reinterpret_cast<const char*>(&number), sizeof(number)); };
+    writeNumber(2);
+    for (size_t id : {1, 2}) {
+        writeNumber(1);
+        map.put(static_cast<char>('a' + id));
+        writeNumber(id);
+    }
+    map.close();
+
+    auto results = FaissIndex::getInstance(2, path)->search({1, 1}, 2);
+    ASSERT_EQ(results.size(), 2);
+    ASSERT_EQ(results[0].first, 1);
+    ASSERT_EQ(results[1].first, 2);
+}
