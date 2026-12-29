@@ -16,6 +16,7 @@ limitations under the License.
 #include <faiss/IndexIDMap.h>
 #include <faiss/index_io.h>
 #include <faiss/IndexIVFPQ.h>
+#include <unistd.h>
 
 #include <fstream>
 #include <iostream>
@@ -64,8 +65,10 @@ FaissIndex::FaissIndex(int embeddingDim, const std::string& filepath)
 
 FaissIndex::~FaissIndex() {
   try {
-    faiss_index_logger.info("saving FAISS index from destructor");
-    save(filePath);
+    if (changedBy == getpid()) {
+      faiss_index_logger.info("saving FAISS index from destructor");
+      save(filePath);
+    }
   } catch (const std::exception& e) {
     faiss_index_logger.error("[FaissIndex] Failed to auto-save index: " +
                              std::string(e.what()));
@@ -86,6 +89,7 @@ faiss::idx_t FaissIndex::add(const std::vector<float>& embedding,
                                  nodeId + ", assigned id: " + std::to_string(new_id));
 
         index->add(1, embedding.data());
+        changedBy = getpid();
 
         faiss_index_logger.debug(
             "[FaissIndex] Embedding added to index. Updating nodeEmbeddingMap.");

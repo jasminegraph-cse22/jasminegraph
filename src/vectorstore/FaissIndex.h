@@ -13,6 +13,7 @@ limitations under the License.
 #pragma once
 #include <faiss/IndexFlat.h>
 #include <faiss/IndexIDMap.h>
+#include <sys/types.h>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -49,6 +50,9 @@ class FaissIndex {
   faiss::IndexFlatL2* index;
   std::mutex mtx;
   std::string filePath;
+  // The process that added embeddings. Forked processes have a copy of the index, and must not write it when they exit,
+  // as many of them writing the same file at once damage it.
+  pid_t changedBy = 0;
   std::unordered_map<std::string, faiss::idx_t>
       nodeIdToEmbeddingIdMap;  // Maps node IDs to FAISS IDs
   std::unordered_map<faiss::idx_t, std::string> embeddingIdToNodeIdMap;

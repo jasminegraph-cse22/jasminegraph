@@ -6970,6 +6970,9 @@ static void processFile(string fileName, bool isLocal, InstanceStreamHandler& ha
     pthread_cond_broadcast(&localStore->embeddingQueueCond);
     if (embeddingThread.joinable()) {
         embeddingThread.join();
+        // This can be the main process of the worker, which never exits, so do not leave it to the destructors
+        localStore->faissNodeStore->save();
+        localStore->faissEdgeStore->save();
     }
     delete NodeBlock::nodesDB;
     file.close();
