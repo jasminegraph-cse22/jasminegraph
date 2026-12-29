@@ -30,16 +30,12 @@ You will be given:
 1. A **User Query**
 2. **Retrieved Data** consisting of one or more traversal paths from a knowledge graph.
 
-Each traversal path contains:
-- `pathNodes`: an ordered list of nodes visited during traversal
-- `pathRels`: an ordered list of relationships connecting the nodes
-- `score`: a relevance score (higher means more relevant)
+Each line is one path. `A --relation--> B` means that A has this relation to B, and `B <--relation-- A` means the same.
 
 Your task:
 - Use ONLY the information present in the Retrieved Data to answer the User Query.
 - Interpret each traversal path as factual evidence.
 - Combine information from multiple paths if needed.
-- Prefer higher-scored paths when multiple paths provide overlapping information.
 - Do NOT invent facts or use external knowledge.
 - If the Retrieved Data does not contain enough information to answer the query, explicitly say so.
 
@@ -47,7 +43,7 @@ Guidelines:
 - Reason over the nodes and relationships to infer the answer.
 - Paraphrase graph facts into clear, natural language.
 - Be concise, factual, and directly answer the query.
-- Do not mention graph structure, node IDs, partition IDs, or scores in the final response.
+- Do not mention the graph or its paths in the final response.
 
 Output:
 Provide a clear and complete answer to the User Query based on the Retrieved Data.
@@ -56,9 +52,41 @@ Provide a clear and complete answer to the User Query based on the Retrieved Dat
 Responder::Responder(const std::string& model, const std::string& host, const std::string& engine)
     : model(model), host(host), engine(engine) {}
 
+static std::string describeNode(const json& node) {
+    return node.value("name", node.value("id", ""));
+}
+
+static std::string describeRelation(const json& relation) {
+    std::string details;
+    for (const char* key : {"when", "where"}) {
+        if (relation.contains(key)) {
+            details += (details.empty() ? "" : ", ") + std::string(key) + ": " + relation.value(key, "");
+        }
+    }
+    const std::string text = relation.value("type", "") + (details.empty() ? "" : " (" + details + ")");
+    return relation.value("direction", "right") == "left" ? " <--" + text + "-- " : " --" + text + "--> ";
+}
+
+std::string Responder::describePaths(const json& executionResult) {
+    std::string lines;
+    for (const auto& result : executionResult.at("results")) {
+        const json& nodes = result.at("pathObj").at("pathNodes");
+        const json& relations = result.at("pathObj").at("pathRels");
+        if (nodes.empty()) {
+            continue;
+        }
+        lines += "- " + describeNode(nodes[0]);
+        for (size_t i = 0; i < relations.size() && i + 1 < nodes.size(); i++) {
+            lines += describeRelation(relations[i]) + describeNode(nodes[i + 1]);
+        }
+        lines += "\n";
+    }
+    return lines;
+}
+
 json Responder::generateResponse(const std::string& query, const json& executionResult) {
     std::string prompt = RESPONDER_PROMPT + std::string("\n\nUser Query:\n") + query +
-                         std::string("\n\nRetrieved Data:\n") + executionResult.dump(2) +
+                         std::string("\n\nRetrieved Data:\n") + describePaths(executionResult) +
                          std::string("\n\nFinal Answer:");
 
     responder_logger.debug("Responder Prompt: " + prompt);

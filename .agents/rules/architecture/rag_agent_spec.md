@@ -21,7 +21,7 @@ The workflow is strictly decoupled into a Planning Phase and a Responding Phase 
 * **Operations**: Provides `generatePlan()` to kick off the planner, and `generateResponse()` once data is retrieved.
 
 ### 2.3 The Responder (`Responder.h`)
-* **Mechanism**: Once the underlying query executor (e.g., `IntraPartitionParallelExecutor`) retrieves nodes/edges from the graph, the data is passed to the `Responder` as JSON. 
+* **Mechanism**: Once the underlying query executor (e.g., `IntraPartitionParallelExecutor`) retrieves nodes/edges from the graph, the results of all objectives are passed to the `Responder` together as JSON. It gives the LLM one text line per path (`A --relation--> B`) and produces a single answer. 
 * **Output**: The `Responder` queries the LLM again, instructing it to synthesize the graph data into a coherent natural language answer.
 
 ## 3. Implicit Contracts & Constraints (Important for AI Agents)

@@ -22,6 +22,12 @@ class Responder {
     ~Responder();
     nlohmann::json generateResponse(const std::string& query, const nlohmann::json& executionResult);
 
+    /**
+     * Describes every path of a search result in one line, for example "- A --knows (when: 2002)--> B <--likes-- C".
+     * An LLM reads this better than JSON, and it is several times shorter.
+     */
+    static std::string describePaths(const nlohmann::json& executionResult);
+
  private:
     std::string model;
     std::string host;

@@ -24,6 +24,7 @@ limitations under the License.
 #include <cmath>
 #include <sstream>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -6380,8 +6381,19 @@ static void graphrag_command(int connFd, InstanceHandler& instanceHandler,
 
     // ---- Execute SBS objectives ----
     if (decodedPlan.sbsPlan) {
+        if (decodedPlan.sbsPlan->objectives.empty()) {
+            decodedPlan.sbsPlan->objectives.push_back({"obj1", query, "SEMANTIC_BEAM_SEARCH"});
+        }
         instance_logger.info("[GraphRAG] SBS objectives count: " +
                              std::to_string(decodedPlan.sbsPlan->objectives.size()));
+
+        // The answer may need the results of several objectives, so collect them all before asking the LLM
+        json retrievedData;
+        retrievedData["results"] = json::array();
+        std::set<std::string> selectedPaths;
+        // Ollama refuses prompts longer than its context (4096 tokens by default), so limit the paths of all objectives
+        const size_t maxPaths = 30;
+        const size_t k = std::max<size_t>(1, std::min<size_t>(10, maxPaths / decodedPlan.sbsPlan->objectives.size()));
 
         for (const auto& obj : decodedPlan.sbsPlan->objectives) {
             instance_logger.info("[GraphRAG][SBS] Executing objective: " + obj.id + " -> " + obj.query);
@@ -6464,39 +6476,41 @@ static void graphrag_command(int connFd, InstanceHandler& instanceHandler,
             std::sort(results.begin(), results.end(),
                       [](const json& a, const json& b) { return a["score"] > b["score"]; });
 
-            int k = 10;
-            if (results.size() > static_cast<size_t>(k)) {
+            if (results.size() > k) {
                 results.resize(k);
             }
             instance_logger.info("[GraphRAG][SBS] Top-" + std::to_string(results.size()) + " results selected");
 
-            json retrievedData;
-            retrievedData["results"] = results;
-            retrievedData["k"] = results.size();
-
-            std::string finalAnswer = AgentProtocol::getResponse(agentRequestCtx, retrievedData.dump(2));
-
-            auto chunks = chunkText(finalAnswer);
-
-            for (const auto& chunk : chunks) {
-                std::string payload =
-                    json{{"type", "answer_chunk"}, {"data", chunk}}.dump() + Conts::CARRIAGE_RETURN_NEW_LINE;
-                instance_logger.debug("[GraphRAG] Chunk: " + payload);
-                if (write(connFd, payload.c_str(), payload.size()) < 0) {
-                    instance_logger.error("[GraphRAG] Socket write failed");
-                    *loop_exit_p = true;
-                    break;
+            // Several objectives often find the same path
+            for (const auto& result : results) {
+                if (selectedPaths.insert(result["pathObj"].dump()).second) {
+                    retrievedData["results"].push_back(result);
                 }
             }
 
-            instance_logger.info("[GraphRAG][SBS] Sending end-of-results marker");
-            std::string endSignal = json{{"type", "end"}}.dump() + Conts::CARRIAGE_RETURN_NEW_LINE;
-            if (write(connFd, endSignal.c_str(), endSignal.size()) < 0) {
-                instance_logger.error("[GraphRAG][SBS] Failed to send end-of-results marker");
-                *loop_exit_p = true;
-            }
-
             instance_logger.info("[GraphRAG][SBS] Objective " + obj.id + " completed");
+        }
+
+        std::string answer =
+            json::parse(AgentProtocol::getResponse(agentRequestCtx, retrievedData.dump()))["answer"].get<std::string>();
+
+        for (const auto& chunk : chunkText(answer)) {
+            std::string data = json{{"answer", chunk}}.dump();
+            std::string payload =
+                json{{"type", "answer_chunk"}, {"data", data}}.dump() + Conts::CARRIAGE_RETURN_NEW_LINE;
+            instance_logger.debug("[GraphRAG] Chunk: " + payload);
+            if (write(connFd, payload.c_str(), payload.size()) < 0) {
+                instance_logger.error("[GraphRAG] Socket write failed");
+                *loop_exit_p = true;
+                break;
+            }
+        }
+
+        instance_logger.info("[GraphRAG] Sending end-of-answer marker");
+        std::string endSignal = json{{"type", "end"}}.dump() + Conts::CARRIAGE_RETURN_NEW_LINE;
+        if (write(connFd, endSignal.c_str(), endSignal.size()) < 0) {
+            instance_logger.error("[GraphRAG] Failed to send end-of-answer marker");
+            *loop_exit_p = true;
         }
 
         instance_logger.info("[GraphRAG] Command completed");
