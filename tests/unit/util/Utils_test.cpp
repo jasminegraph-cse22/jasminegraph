@@ -15,6 +15,7 @@ limitations under the License.
 
 #include <arpa/inet.h>
 #include <netdb.h>
+#include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -23,6 +24,7 @@ limitations under the License.
 #include <thread>
 #include <vector>
 
+#include "../../../src/server/JasmineGraphInstanceProtocol.h"
 #include "gtest/gtest.h"
 
 std::string testSample =
@@ -150,4 +152,62 @@ TEST(UtilsTest, TestResolveHostInForkedProcess) {
         lookup.join();
     }
     ASSERT_EQ(hanging, 0);
+}
+
+/** Plays a worker that sends one result, and then the end marker or nothing more. */
+static void answerSearch(int listenFd, bool sendEnd) {
+    int fd = accept(listenFd, nullptr, nullptr);
+    auto receive = [fd](size_t size) {
+        std::string text(size, 0);
+        recv(fd, &text[0], size, MSG_WAITALL);
+        return text;
+    };
+    auto reply = [fd](const std::string& text) { send(fd, text.c_str(), text.size(), MSG_NOSIGNAL); };
+    auto receiveLength = [fd]() {
+        int length = 0;
+        recv(fd, &length, sizeof(length), MSG_WAITALL);
+        return ntohl(length);
+    };
+
+    receive(JasmineGraphInstanceProtocol::SEMANTIC_BEAM_SEARCH.size());
+    reply(JasmineGraphInstanceProtocol::QUERY_START_ACK);
+    for (int field = 0; field < 4; field++) {  // graph, partition, query, workers
+        receive(receiveLength());
+        reply(JasmineGraphInstanceProtocol::GRAPH_STREAM_C_length_ACK);
+    }
+    usleep(100000);  // keeps the last reply apart from the results
+    for (const std::string result : {"{}", "-1"}) {
+        reply(JasmineGraphInstanceProtocol::QUERY_DATA_START);
+        receive(JasmineGraphInstanceProtocol::QUERY_DATA_ACK.size());
+        if (result == "-1" && !sendEnd) break;
+        int length = htonl(result.size());
+        send(fd, &length, sizeof(length), MSG_NOSIGNAL);
+        receive(JasmineGraphInstanceProtocol::GRAPH_STREAM_C_length_ACK.size());
+        reply(result);
+        receive(JasmineGraphInstanceProtocol::GRAPH_DATA_SUCCESS.size());
+    }
+    close(fd);
+}
+
+TEST(UtilsTest, TestSearchResultsAlwaysEnd) {
+    for (bool sendEnd : {true, false}) {
+        int listenFd = socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in address = {};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        socklen_t size = sizeof(address);
+        ASSERT_EQ(bind(listenFd, reinterpret_cast<sockaddr*>(&address), size), 0);
+        ASSERT_EQ(listen(listenFd, 1), 0);
+        getsockname(listenFd, reinterpret_cast<sockaddr*>(&address), &size);
+        std::thread worker(answerSearch, listenFd, sendEnd);
+
+        SharedBuffer results(10);
+        EXPECT_EQ(Utils::sendSbsQueryPlanToWorker("127.0.0.1", ntohs(address.sin_port), "", 1, 0, "query", results,
+                                                  "127.0.0.1:1:2"), sendEnd);
+        worker.join();
+        close(listenFd);
+        EXPECT_EQ(results.getWithTimeout(1).value_or("nothing"), "{}");
+        EXPECT_EQ(results.getWithTimeout(1).value_or("nothing"), "-1");
+        EXPECT_TRUE(results.empty());
+    }
 }

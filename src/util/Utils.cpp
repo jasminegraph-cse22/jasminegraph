@@ -1920,9 +1920,15 @@ bool Utils::sendQueryPlanToWorker(const std::string& host, int port, const std::
     return true;
 }
 
-bool Utils::sendSbsQueryPlanToWorker(std::string host, int port, std::string masterIP, int graphID, int partitionId,
-                                     std::string query, SharedBuffer& sharedBuffer,
-                                     const std::string& workerListString) {
+static std::string reasonOfFailedRead(ssize_t status) {
+    if (status > 0) return "";
+    return status == 0 ? " (connection closed)" : " (" + std::string(strerror(errno)) + ")";
+}
+
+/** Returns true if the worker sent all its results, which end with "-1". */
+static bool receiveSbsResults(std::string host, int port, const std::string& masterIP, int graphID, int partitionId,
+                              const std::string& query, SharedBuffer& sharedBuffer,
+                              const std::string& workerListString) {
   util_logger.debug("Connecting to worker at " + host + ":" + std::to_string(port));
   util_logger.debug(
       "Parameters: host=" + host + ", port=" + std::to_string(port) +
@@ -1950,7 +1956,7 @@ bool Utils::sendSbsQueryPlanToWorker(std::string host, int port, std::string mas
     host = Utils::split(host, '@')[1];
     util_logger.debug("Resolved host: " + host);
   }
-  if (!resolveHost(host, serv_addr)) {
+  if (!Utils::resolveHost(host, serv_addr)) {
     util_logger.error("No host named " + host);
     close(sockfd);
     return false;
@@ -2079,11 +2085,11 @@ bool Utils::sendSbsQueryPlanToWorker(std::string host, int port, std::string mas
       "Semantic Beam Search request sent successfully");
   while (true) {
     char start2[ACK_MESSAGE_SIZE] = {0};
-    recv(sockfd, &start2, sizeof(start2), 0);
+    ssize_t return_status = recv(sockfd, &start2, sizeof(start2) - 1, 0);
     std::string start2_msg(start2);
     if (JasmineGraphInstanceProtocol::QUERY_DATA_START != start2_msg) {
-      util_logger.error(
-          "Error while receiving start command: " + start2_msg);
+      util_logger.error("Error while receiving start command: " + start2_msg +
+                        reasonOfFailedRead(return_status));
       break;
     }
 
@@ -2091,15 +2097,15 @@ bool Utils::sendSbsQueryPlanToWorker(std::string host, int port, std::string mas
          JasmineGraphInstanceProtocol::QUERY_DATA_ACK.length(), 0);
 
     int content_length;
-    ssize_t return_status = recv(sockfd, &content_length, sizeof(int), 0);
+    return_status = recv(sockfd, &content_length, sizeof(int), 0);
     if (return_status > 0) {
       content_length = ntohl(content_length);
       util_logger.debug(
           "Received int =" + std::to_string(content_length));
     } else {
-      util_logger.error(
-          "Error while receiving content length");
-      return false;
+      util_logger.error("Error while receiving content length" +
+                        reasonOfFailedRead(return_status));
+      break;
     }
     send(sockfd,
          JasmineGraphInstanceProtocol::GRAPH_STREAM_C_length_ACK.c_str(),
@@ -2110,9 +2116,10 @@ bool Utils::sendSbsQueryPlanToWorker(std::string host, int port, std::string mas
     while (received < content_length) {
       ssize_t ret = recv(sockfd, &data[received], content_length - received, 0);
       if (ret <= 0) {
-        util_logger.error(
-            "Error receiving request string");
-        break;
+        util_logger.error("Error receiving request string" +
+                          reasonOfFailedRead(ret));
+        close(sockfd);
+        return false;
       }
       received += ret;
     }
@@ -2123,16 +2130,28 @@ bool Utils::sendSbsQueryPlanToWorker(std::string host, int port, std::string mas
     util_logger.info("patition " +
                                               std::to_string(partitionId) +
                                               "Received graph data: " + data);
-    if (data == "-1") {
-      sharedBuffer.add(data);
-      break;
-    }
     sharedBuffer.add(data);
+    if (data == "-1") {
+      close(sockfd);
+      return true;
+    }
   }
 
   close(sockfd);
   util_logger.debug("Socket closed");
   return false;
+}
+
+bool Utils::sendSbsQueryPlanToWorker(std::string host, int port, std::string masterIP, int graphID, int partitionId,
+                                     std::string query, SharedBuffer& sharedBuffer,
+                                     const std::string& workerListString) {
+    if (receiveSbsResults(host, port, masterIP, graphID, partitionId, query, sharedBuffer, workerListString)) {
+        return true;
+    }
+    util_logger.error("No complete results from partition " + std::to_string(partitionId) + " of graph " +
+                      std::to_string(graphID) + " (" + host + ":" + std::to_string(port) + ")");
+    sharedBuffer.add("-1");  // the reader waits for it, so continue with what the other partitions found
+    return false;
 }
 
 std::optional<std::tuple<std::string, int, int>> Utils::getWorker(string partitionId, std::string host, int port) {
