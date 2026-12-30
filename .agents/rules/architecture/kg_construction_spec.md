@@ -15,6 +15,8 @@ The `Pipeline` is the master orchestrator for data ingestion.
 * **Distribution**: It pushes these text chunks (`Chunk` struct containing `doc_id`, `text`, `chunk_size`) to a thread-safe `dataBuffer`. It is responsible for streaming these chunks to designated worker nodes (`JasmineGraphServer::worker`) in the cluster for distributed processing.
 * **Entity Resolution**: The pipeline maintains global `nodeIndex` and `edgeIndex` maps (guarded by `entityResolutionMutex`) to ensure that identical entities extracted from different chunks are mapped to the same internal IDs.
 * **Continuing a Graph**: The maps live only as long as one build. A build that continues an existing graph must call `Pipeline::loadExistingGraph()` first. It reads the entity IDs and facts of every partition from the workers, otherwise new entities would get the IDs of old ones.
+* **Graph Status**: A graph is `LOADING` while a build adds to it, `OPERATIONAL` after the worker sent "done", and `NON_OPERATIONAL` if the worker stopped before that. Questions are answered in every state. Only one build at a time may add to a graph (`beginBuild()`/`endBuild()` in `JasmineGraphFrontEnd.cpp`).
+* **Position**: `uploaded_bytes` is the position in the graph's own file where the next build continues. The worker sends it last, just before "done".
 
 ### 2.2 LLM Tuple Streamers (`OllamaTupleStreamer.h` for local Ollama, `VLLMTupleStreamer.h` for vLLM)
 Instead of waiting for an LLM to process an entire document, the system streams the extraction process to minimize latency and memory usage.

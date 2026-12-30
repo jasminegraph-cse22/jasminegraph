@@ -129,6 +129,27 @@ std::map<int, std::thread::id> activeStreamThreads;           // map graphID →
 std::map<int, std::shared_ptr<std::atomic<bool>>> stopFlags;  // map graphID → stop flag
 
 std::mutex threadMapMutex;
+static std::set<int> runningBuilds;  // graphs that a knowledge graph build is adding to
+static std::mutex runningBuildsMutex;
+
+static void setGraphStatus(int graphId, int status, SQLiteDBInterface *sqlite) {
+    sqlite->runUpdate("UPDATE graph SET graph_status_idgraph_status = " + std::to_string(status) +
+                      " WHERE idgraph = " + std::to_string(graphId));
+}
+
+/** Marks the graph as loading. Returns false if a build is already adding to it, as two would mix up entity IDs. */
+static bool beginBuild(int graphId, SQLiteDBInterface *sqlite) {
+    std::lock_guard<std::mutex> lock(runningBuildsMutex);
+    if (!runningBuilds.insert(graphId).second) return false;
+    setGraphStatus(graphId, Conts::GRAPH_STATUS::LOADING, sqlite);
+    return true;
+}
+
+static void endBuild(int graphId, bool success, SQLiteDBInterface *sqlite) {
+    std::lock_guard<std::mutex> lock(runningBuildsMutex);
+    setGraphStatus(graphId, success ? Conts::GRAPH_STATUS::OPERATIONAL : Conts::GRAPH_STATUS::NON_OPERATIONAL, sqlite);
+    runningBuilds.erase(graphId);
+}
 
 static std::vector<std::string> getLocalTemporalSnapshotCandidateDirs();
 static bool hasTemporalBitmapIndexesForGraphInDirectory(const std::string& directory, int graphId);
@@ -5347,6 +5368,10 @@ bool JasmineGraphFrontEnd::constructKGStreamHDFSCommand(std::string masterIP, in
         // The ID may have belonged to an older graph whose data is still on the workers
         JasmineGraphServer::removeGraphFromWorkers(std::to_string(newGraphID), masterIP);
     }
+    if (!beginBuild(newGraphID, sqlite)) {
+        writeSocketLine(connFd, "Graph " + std::to_string(newGraphID) + " is still being built", loop_exit_p);
+        return false;
+    }
     JasmineGraphServer::worker designatedWorker = JasmineGraphServer::getDesignatedWorker();
     auto stopFlag = std::make_shared<std::atomic<bool>>(false);
     {
@@ -5368,6 +5393,7 @@ bool JasmineGraphFrontEnd::constructKGStreamHDFSCommand(std::string masterIP, in
             hdfsServerIp, hdfsPort, hostnamePortS, llmInferenceEngineS, llm, chunkSizeS,
             hdfsFilePathS, graphExits,
             sqlite, stopFlag, kgConstructionRates[newGraphID]);
+        endBuild(newGraphID, success, sqlite);
 
         if (!success) {
             frontend_logger.error("Streaming to worker failed for GraphID: " + std::to_string(newGraphID));
@@ -5627,12 +5653,17 @@ static void stop_stream_kafka_command(int connFd, const std::string &topicName, 
         bool graphExists = false;
 
         std::string checkQuery =
-            "SELECT idgraph FROM graph WHERE upload_path = \"" + uploadPath + "\";";
+            "SELECT idgraph, COALESCE(uploaded_bytes, 0) FROM graph WHERE upload_path = \"" + uploadPath + "\";";
         auto result = sqlite->runSelect(checkQuery);
 
         if (!result.empty()) {
             newGraphID = stoi(result[0][0].second);
             graphExists = true;
+            if (atof(result[0][1].second.c_str()) >= total_file_size) {
+                writeSocketLine(connFd, "The file has no new text. Graph Id: " + std::to_string(newGraphID),
+                                loop_exit_p);
+                return true;
+            }
             frontend_logger.info("Resuming existing graph ID: " +
                                  std::to_string(newGraphID));
         } else {
@@ -5657,6 +5688,10 @@ static void stop_stream_kafka_command(int connFd, const std::string &topicName, 
         /* =========================
          * 7. Launch async streaming
          * ========================= */
+        if (!beginBuild(newGraphID, sqlite)) {
+            writeSocketLine(connFd, "Graph " + std::to_string(newGraphID) + " is still being built", loop_exit_p);
+            return false;
+        }
         JasmineGraphServer::worker worker =
             JasmineGraphServer::getDesignatedWorker();
 
@@ -5669,13 +5704,14 @@ static void stop_stream_kafka_command(int connFd, const std::string &topicName, 
             kgConstructionRates[newGraphID] = std::make_shared<KGConstructionRate>();
     kgConstructionRates[newGraphID]->bytesPerSecond = 0.0;
     kgConstructionRates[newGraphID]->triplesPerSecond = 0.0;
-            Pipeline::streamLocalGraphToDesignatedWorker(worker.hostname, worker.port, worker.dataPort,
+            bool success = Pipeline::streamLocalGraphToDesignatedWorker(worker.hostname, worker.port, worker.dataPort,
                 masterIP,
                                                  std::to_string(newGraphID), numberOfPartitions,
                                                  hostnamePortS, llmEngineS,
                                                  llmS, chunkSizeS, localFilePath, graphExists, sqlite,
                                                  stopFlag,
                                                  kgConstructionRates[newGraphID]);
+            endBuild(newGraphID, success, sqlite);
         });
 
         streamingThread.detach();

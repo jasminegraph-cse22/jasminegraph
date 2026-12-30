@@ -176,6 +176,16 @@ void Pipeline::init() {
     startStreamingFromBufferToWorkers();
 }
 
+void Pipeline::finishReading() {
+    std::unique_lock<std::mutex> lock(dataBufferMutex);
+    isReading = false;
+    for (size_t i = 0; i < workerList.size(); i++) {
+        dataBuffer.push(Chunk{"", END_OF_STREAM_MARKER, 0});
+    }
+    lock.unlock();
+    dataBufferCV.notify_all();
+}
+
 // ---------- document_reader ----------
 // Reads chunks of fixed byte size from an AHDFS file and pushes them as chunks
 // with generated doc_id
@@ -185,6 +195,7 @@ void Pipeline::streamFromHDFSIntoBuffer() {
     hdfsFileInfo* fileInfo = hdfsGetPathInfo(fileSystem, filePath.c_str());
     if (!fileInfo) {
         kg_pipeline_stream_handler_logger.error("Failed to get HDFS file info.");
+        finishReading();
         return;
     }
     int64_t total_file_size = fileInfo->mSize;
@@ -192,8 +203,7 @@ void Pipeline::streamFromHDFSIntoBuffer() {
     hdfsFile file = hdfsOpenFile(fileSystem, filePath.c_str(), O_RDONLY, 0, 0, 0);
     if (!file) {
         kg_pipeline_stream_handler_logger.error("Failed to open HDFS file.");
-        isReading = false;
-        dataBufferCV.notify_all();
+        finishReading();
         return;
     }
 
@@ -207,8 +217,9 @@ void Pipeline::streamFromHDFSIntoBuffer() {
 
     if (startFromBytes > 0) {
         if (startFromBytes >= total_file_size) {
-            kg_pipeline_stream_handler_logger.error("startFromBytes exceeds total file size.");
+            kg_pipeline_stream_handler_logger.info("The file has no new text");
             hdfsCloseFile(fileSystem, file);
+            finishReading();
             return;
         }
 
@@ -216,10 +227,9 @@ void Pipeline::streamFromHDFSIntoBuffer() {
             kg_pipeline_stream_handler_logger.error("Failed to seek to startFromBytes: " +
                                                     std::to_string(startFromBytes));
             hdfsCloseFile(fileSystem, file);
+            finishReading();
             return;
         }
-        bytes_read_so_far = startFromBytes;  // Initialize with startFromBytes
-        realtime_bytes_read_so_far = startFromBytes;
 
         kg_pipeline_stream_handler_logger.info("Starting read from byte offset: " + std::to_string(startFromBytes));
     }
@@ -268,19 +278,7 @@ void Pipeline::streamFromHDFSIntoBuffer() {
 
     hdfsCloseFile(fileSystem, file);
     kg_pipeline_stream_handler_logger.debug("Closed HDFS file: " + filePath);
-    isReading = false;
-
-    {
-        kg_pipeline_stream_handler_logger.debug("Pushing END_OF_STREAM_MARKER to data buffer");
-        std::unique_lock<std::mutex> lock(dataBufferMutex);
-        // close all workers
-        for (auto worker : workerList) {
-            dataBuffer.push(Chunk{to_string(chunk_idx), END_OF_STREAM_MARKER, read_bytes});
-        }
-        lock.unlock();
-    }
-
-    dataBufferCV.notify_all();
+    finishReading();
     auto endTime = high_resolution_clock::now();
     std::chrono::duration<double> duration = endTime - startTime;
     kg_pipeline_stream_handler_logger.debug("Successfully streamed data from HDFS into data buffer.");
@@ -294,8 +292,7 @@ void Pipeline::streamFromLocalFileIntoBuffer() {
     std::ifstream file(filePath, std::ios::binary);
     if (!file.is_open()) {
         kg_pipeline_stream_handler_logger.error("Failed to open local file: " + filePath);
-        isReading = false;
-        dataBufferCV.notify_all();
+        finishReading();
         return;
     }
 
@@ -312,13 +309,12 @@ void Pipeline::streamFromLocalFileIntoBuffer() {
 
     if (startFromBytes > 0) {
         if (startFromBytes >= total_file_size) {
-            kg_pipeline_stream_handler_logger.error("startFromBytes exceeds total file size.");
+            kg_pipeline_stream_handler_logger.info("The file has no new text");
             file.close();
+            finishReading();
             return;
         }
         file.seekg(startFromBytes);
-        this->bytes_read_so_far = startFromBytes;  // the next build continues after the bytes counted here
-        realtime_bytes_read_so_far = startFromBytes;
         kg_pipeline_stream_handler_logger.info("Starting read from byte offset: " + std::to_string(startFromBytes));
     }
 
@@ -353,16 +349,8 @@ void Pipeline::streamFromLocalFileIntoBuffer() {
         chunk_idx++;
     }
 
-    // Push END_OF_STREAM_MARKER for all workers
-    std::unique_lock<std::mutex> lock(dataBufferMutex);
-    for (auto worker : workerList) {
-        dataBuffer.push(Chunk{std::to_string(chunk_idx), END_OF_STREAM_MARKER, 0});
-    }
-    lock.unlock();
-    dataBufferCV.notify_all();
-
     file.close();
-    isReading = false;
+    finishReading();
 
     auto endTime = chrono::high_resolution_clock::now();
     std::chrono::duration<double> duration = endTime - startTime;
@@ -439,6 +427,9 @@ void Pipeline::startStreamingFromBufferToWorkers() {
         close(connFd);
         return;
     }
+    // The next build continues here. The answer is "stop" if the user asked to stop just now, which is not an error
+    Utils::send_str_wrapper(connFd, std::to_string(bytes_read_so_far));
+    Utils::read_str_wrapper(connFd, data, INSTANCE_DATA_LENGTH);
     Utils::sendExpectResponse(connFd, data, INSTANCE_DATA_LENGTH, DONE.c_str(), JasmineGraphInstanceProtocol::OK);
 
     kg_pipeline_stream_handler_logger.debug(
@@ -460,14 +451,13 @@ json Pipeline::processTupleAndSaveInPartition(const std::vector<std::unique_ptr<
     std::hash<std::string> hasher;
     std::vector<std::thread> tupleThreads;
     std::thread metaDataThread([&]() {
-    using namespace std::chrono;
-
-    auto nextTick = steady_clock::now();
-        std::this_thread::sleep_for(std::chrono::milliseconds(10000));
-    while (metaThreadRunning.load(std::memory_order_relaxed)) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(Conts::TIME_PERIOD_OF_META_DATA_UPDATE_TO_MASTER_SECS*
-            60000));
-
+    // The final messages follow when the build ends, so do not make the build wait for the next progress message
+    auto waitWhileBuilding = [this](int seconds) {
+        for (int i = 0; i < seconds && metaThreadRunning; i++) sleep(1);
+        return metaThreadRunning.load();
+    };
+    waitWhileBuilding(10);
+    while (waitWhileBuilding(Conts::TIME_PERIOD_OF_META_DATA_UPDATE_TO_MASTER_SECS * 60)) {
         kg_pipeline_stream_handler_logger.debug("Meta thread running");
 
                         json meta;
@@ -475,7 +465,7 @@ json Pipeline::processTupleAndSaveInPartition(const std::vector<std::unique_ptr<
                         graph["vertexcount"] = partitions.getVertexCount();
                         graph["edgecount"] = partitions.getEdgeCount();
                         graph["centralpartitioncount"] = this->numberOfPartitions;
-                        graph["graph_status_idgraph_status"] = Conts::GRAPH_STATUS::OPERATIONAL;
+                        graph["graph_status_idgraph_status"] = Conts::GRAPH_STATUS::LOADING;
 
                         meta["graph"] = graph;
                         meta["partitions"] = partitions.getPartitionsMeta();
@@ -642,7 +632,7 @@ json Pipeline::processTupleAndSaveInPartition(const std::vector<std::unique_ptr<
     graph["vertexcount"] = partitions.getVertexCount();
     graph["edgecount"] = partitions.getEdgeCount();
     graph["centralpartitioncount"] = this->numberOfPartitions;
-    graph["graph_status_idgraph_status"] = Conts::GRAPH_STATUS::OPERATIONAL;
+    graph["graph_status_idgraph_status"] = Conts::GRAPH_STATUS::LOADING;  // until the master gets "done"
 
     meta["graph"] = graph;
     meta["partitions"] = partitions.getPartitionsMeta();
@@ -1164,7 +1154,11 @@ bool Pipeline::streamGraphToDesignatedWorker(std::string host, int port, std::st
         kg_pipeline_stream_handler_logger.debug("Waiting for data...");
         bzero(buffer, sizeof(buffer));
         int bytes = recv(sockfd, buffer, sizeof(buffer), 0);
-        if (bytes <= 0) break;
+        if (bytes <= 0) {
+            kg_pipeline_stream_handler_logger.error("Worker stopped before the build of graph " + graphId + " ended");
+            close(sockfd);
+            return false;
+        }
 
         std::string msg(buffer, bytes);
         msg = Utils::trim_copy(msg);
@@ -1530,7 +1524,11 @@ bool Pipeline::streamLocalGraphToDesignatedWorker(std::string host, int port, in
         kg_pipeline_stream_handler_logger.debug("Waiting for data...");
         bzero(buffer, sizeof(buffer));
         int bytes = recv(sockfd, buffer, sizeof(buffer), 0);
-        if (bytes <= 0) break;
+        if (bytes <= 0) {
+            kg_pipeline_stream_handler_logger.error("Worker stopped before the build of graph " + graphId + " ended");
+            close(sockfd);
+            return false;
+        }
 
         std::string msg(buffer, bytes);
         msg = Utils::trim_copy(msg);

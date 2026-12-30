@@ -13,7 +13,9 @@ limitations under the License.
 
 #include "../../../src/knowledgegraph/construction/Pipeline.h"
 
+#include <arpa/inet.h>
 #include <signal.h>
+#include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -22,6 +24,7 @@ limitations under the License.
 #include <iterator>
 #include <new>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "gtest/gtest.h"
@@ -55,4 +58,69 @@ TEST(PipelineTest, LocalFileIsNotReadFromHDFS) {
     unlink(inputPath.c_str());
     unlink(logPath.c_str());
     ASSERT_NE(log.find("Successfully opened local file"), std::string::npos) << log;
+}
+
+namespace {
+/** Answers every message in the way a worker or the master does, and returns the messages */
+std::string answerMessages(int socket) {
+    std::string messages;
+    char data[4096];
+    for (ssize_t size; (size = recv(socket, data, sizeof(data), 0)) > 0;) {
+        const std::string message(data, size);
+        messages += message;
+        std::string answer = JasmineGraphInstanceProtocol::OK;
+        if (message == JasmineGraphInstanceProtocol::HANDSHAKE) answer = JasmineGraphInstanceProtocol::HANDSHAKE_OK;
+        if (message == "127.0.0.1") answer = JasmineGraphInstanceProtocol::HOST_OK;
+        // The graph's totals get no answer, but the next message may arrive together with them
+        if (message.back() != '}') send(socket, answer.c_str(), answer.size(), MSG_NOSIGNAL);
+    }
+    return messages;
+}
+}  // namespace
+
+TEST(PipelineTest, ContinuedBuildWithoutNewTextEnds) {
+    const std::string inputPath = "/tmp/pipeline_test_no_new_text.txt";
+    const std::string text = "Robin Barton is an art dealer.\n";
+    std::ofstream(inputPath) << text;
+
+    int listener = socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in address = {};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t addressSize = sizeof(address);
+    ASSERT_EQ(bind(listener, reinterpret_cast<sockaddr*>(&address), sizeof(address)), 0);
+    ASSERT_EQ(listen(listener, 5), 0);
+    ASSERT_EQ(getsockname(listener, reinterpret_cast<sockaddr*>(&address), &addressSize), 0);
+    int master[2];
+    ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, master), 0);
+
+    pid_t pid = fork();  // a build that hangs must not stop the other tests
+    if (pid == 0) {
+        alarm(30);
+        std::thread([listener] {
+            for (int worker; (worker = accept(listener, nullptr, nullptr)) >= 0;) {
+                std::thread(answerMessages, worker).detach();
+            }
+        }).detach();
+        close(master[0]);
+        JasmineGraphServer::worker worker;
+        worker.hostname = "127.0.0.1";
+        worker.port = ntohs(address.sin_port);
+        worker.dataPort = worker.port;
+        std::vector<JasmineGraphServer::worker> workers = {worker};
+        Pipeline pipeline(master[1], inputPath, 1, 987656, "127.0.0.1", workers, {"runner"}, "ollama", "model", "2048",
+                          "1", text.size());
+        pipeline.init();
+        _exit(0);
+    }
+    close(listener);
+    close(master[1]);
+    const std::string messages = answerMessages(master[0]);
+    close(master[0]);
+    int status = 0;
+    waitpid(pid, &status, 0);
+    unlink(inputPath.c_str());
+    EXPECT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) == 0) << messages;
+    // The next build must continue at the same place
+    EXPECT_NE(messages.find("}" + std::to_string(text.size()) + "done"), std::string::npos) << messages;
 }

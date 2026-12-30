@@ -77,6 +77,7 @@ class Pipeline {
     void restorePartition(const json& content, int partition);
     void streamFromHDFSIntoBuffer();
     void streamFromLocalFileIntoBuffer();
+    void finishReading();  // tells the extracting threads that no more text follows
     void streamChunckToWorker(const std::string& chunk, int partitionId);
     void startStreamingFromBufferToWorkers();
     json processTupleAndSaveInPartition(const std::vector<std::unique_ptr<SharedBuffer>>& tupleBuffer);
@@ -112,8 +113,8 @@ class Pipeline {
     long startFromBytes;
     std::string chunkSize;
     std::string chunksPerBatch;
-    int64_t bytes_read_so_far = 0;
-    int64_t realtime_bytes_read_so_far = 0;
+    int64_t bytes_read_so_far = startFromBytes;  // the next build continues after these bytes
+    int64_t realtime_bytes_read_so_far = startFromBytes;
     bool stopFlag = false;
     std::unordered_map<std::string, long> nodeIndex;
     std::unordered_map<std::string, long> edgeIndex;
