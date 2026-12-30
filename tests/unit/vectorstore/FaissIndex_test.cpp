@@ -20,6 +20,8 @@ limitations under the License.
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <string>
+#include <vector>
 
 class FaissIndexTest : public ::testing::Test {
  protected:
@@ -94,4 +96,26 @@ TEST_F(FaissIndexTest, SearchSkipsEmbeddingsWithoutNode) {
     ASSERT_EQ(results.size(), 2);
     ASSERT_EQ(results[0].first, 1);
     ASSERT_EQ(results[1].first, 2);
+}
+
+TEST_F(FaissIndexTest, ReloadFindsEmbeddingsOfOtherProcess) {
+    FaissIndex* index = FaissIndex::getInstance(2, path);
+    index->add({1, 2}, "a");
+    index->save();
+    runForkedProcess(true);
+    ASSERT_FALSE(index->isEmbeddingExist("b"));
+
+    index->reloadIfChanged();
+    ASSERT_EQ(index->getEmbeddingById("b"), std::vector<float>({3, 4}));
+    ASSERT_EQ(index->search({1, 2}, 5).size(), 2);
+}
+
+TEST_F(FaissIndexTest, ReloadKeepsUnsavedEmbeddings) {
+    FaissIndex* index = FaissIndex::getInstance(2, path);
+    index->add({1, 2}, "a");
+    index->save();
+    runForkedProcess(true);
+    index->add({5, 6}, "c");
+    index->reloadIfChanged();
+    ASSERT_EQ(index->getEmbeddingById("c"), std::vector<float>({5, 6}));
 }

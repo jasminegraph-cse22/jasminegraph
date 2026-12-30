@@ -23,7 +23,7 @@ JasmineGraph leverages Facebook AI Similarity Search (FAISS) for its underlying 
 
 * **Insertion (`add`)**: Accepts an embedding vector and a `nodeId`. It assigns an internal `idx_t`, adds the vector to the FAISS index, and updates the bidirectional maps. A `nodeId` that already has an embedding keeps it.
 * **Semantic Search (`search`)**: Takes a query vector and a parameter `k` (number of nearest neighbors). Returns a list of pairs `(id, distance)` representing the closest nodes. Embeddings without a node, which older indexes can contain, are skipped.
-* **Persistence (`save`/`load`)**: The index can be serialized to disk. This includes saving both the underlying FAISS index and the custom bidirectional ID mappings.
+* **Persistence (`save`/`load`)**: The index can be serialized to disk. This includes saving both the underlying FAISS index and the custom bidirectional ID mappings. `save` replaces each file in one step, and `reloadIfChanged` loads them again when another worker has replaced them. Call it before a search or before adding embeddings.
 
 ## 4. Implicit Contracts & Constraints (Important for AI Agents)
 * **Keyed-Instance Factory**: `FaissIndex` manages instances via a static keyed-instance factory `getInstance(embeddingDim, filepath)` — one instance per filepath. AI agents must not attempt to construct it directly; they must use the factory method.

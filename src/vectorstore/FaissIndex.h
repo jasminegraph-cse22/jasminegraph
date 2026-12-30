@@ -14,9 +14,11 @@ limitations under the License.
 #include <faiss/IndexFlat.h>
 #include <faiss/IndexIDMap.h>
 #include <sys/types.h>
+#include <array>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 class FaissIndex {
  public:
@@ -35,6 +37,8 @@ class FaissIndex {
   void save(const std::string& filepath);
   void save();
   void load(const std::string& filepath);
+  /** Loads the files again if another process has replaced them. Call it before a search, as a graph can grow. */
+  void reloadIfChanged();
   bool isEmbeddingExist(std::string nodeId);
   bool isNodeEmbeddingExist(std::string nodeId);
   std::vector<float> getEmbeddingById(std::string id);
@@ -43,12 +47,19 @@ class FaissIndex {
   std::string getNodeIdFromEmbeddingId(std::string embeddingId) const;
 
  private:
-  FaissIndex(int embeddingDim, const std::string& filepath);
+  using FileVersion = std::array<int64_t, 3>;  // inode and modification time
 
+  FaissIndex(int embeddingDim, const std::string& filepath);
+  static FileVersion getFileVersion(const std::string& path);
+  static void readMap(const std::string& path, std::unordered_map<std::string, faiss::idx_t>& nodeIds,
+                      std::unordered_map<faiss::idx_t, std::string>& embeddingIds);
 
   int dim;
-  faiss::IndexFlatL2* index;
+  faiss::IndexFlatL2* index = nullptr;
   std::mutex mtx;
+  std::mutex reloadMutex;
+  FileVersion version = {};  // version of the map file that this index was loaded from or saved to
+  bool unsaved = false;      // whether embeddings were added since then
   std::string filePath;
   // The process that added embeddings. Forked processes have a copy of the index, and must not write it when they exit,
   // as many of them writing the same file at once damage it.

@@ -16,9 +16,11 @@ limitations under the License.
 #include <faiss/IndexIDMap.h>
 #include <faiss/index_io.h>
 #include <faiss/IndexIVFPQ.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
@@ -39,6 +41,7 @@ FaissIndex* FaissIndex::getInstance(int embeddingDim,
 
     auto it = instances.find(filepath);
     if (it != instances.end()) {
+        it->second->reloadIfChanged();
         return it->second.get();
     }
 
@@ -97,6 +100,7 @@ faiss::idx_t FaissIndex::add(const std::vector<float>& embedding,
 
         index->add(1, embedding.data());
         changedBy = getpid();
+        unsaved = true;
 
         faiss_index_logger.debug(
             "[FaissIndex] Embedding added to index. Updating nodeEmbeddingMap.");
@@ -136,19 +140,15 @@ std::vector<std::pair<faiss::idx_t, float>> FaissIndex::search(
 
 void FaissIndex::save(const std::string& filepath) {
   std::lock_guard<std::mutex> lock(mtx);
+  // Other processes load the files at any time, so replace each of them in one step. The map comes last, because an
+  // embedding without a node is skipped, but a node without an embedding is an error.
+  const std::string suffix = ".tmp" + std::to_string(getpid());
+  const std::string mapPath = filepath + ".map";
 
-  // Save FAISS index
-  faiss::write_index(index, filepath.c_str());
-
-  // Save mapping alongside index (e.g., filepath + ".map")
-  std::ofstream mapFile(filepath + ".map", std::ios::binary);
-  if (!mapFile.is_open()) {
-    throw std::runtime_error("Failed to open map file for saving.");
-  }
-
+  faiss::write_index(index, (filepath + suffix).c_str());
+  std::ofstream mapFile(mapPath + suffix, std::ios::binary);
   size_t size = nodeIdToEmbeddingIdMap.size();
   mapFile.write(reinterpret_cast<const char*>(&size), sizeof(size));
-
   for (const auto& entry : nodeIdToEmbeddingIdMap) {
     size_t keyLen = entry.first.size();
     mapFile.write(reinterpret_cast<const char*>(&keyLen), sizeof(keyLen));
@@ -156,65 +156,89 @@ void FaissIndex::save(const std::string& filepath) {
     mapFile.write(reinterpret_cast<const char*>(&entry.second),
                   sizeof(entry.second));
   }
-
   mapFile.close();
+
+  const FileVersion newVersion = getFileVersion(mapPath + suffix);
+  if (mapFile.fail() || std::rename((filepath + suffix).c_str(), filepath.c_str()) != 0 ||
+      std::rename((mapPath + suffix).c_str(), mapPath.c_str()) != 0) {
+    throw std::runtime_error("Failed to write " + filepath);
+  }
+  version = newVersion;
+  unsaved = false;
 }
 
 void FaissIndex::save() {
-    try {
-    std::lock_guard<std::mutex> lock(mtx);
-
-    // Save FAISS index
-    faiss::write_index(index, filePath.c_str());
-        faiss_index_logger.info("[FaissIndex] Saved index");
-
-    // Save mapping alongside index (e.g., filepath + ".map")
-    std::ofstream mapFile(filePath + ".map", std::ios::binary);
-    if (!mapFile.is_open()) {
-        throw std::runtime_error("Failed to open map file for saving.");
-    }
-
-    size_t size = nodeIdToEmbeddingIdMap.size();
-    mapFile.write(reinterpret_cast<const char*>(&size), sizeof(size));
-
-    for (const auto& entry : nodeIdToEmbeddingIdMap) {
-        size_t keyLen = entry.first.size();
-        mapFile.write(reinterpret_cast<const char*>(&keyLen), sizeof(keyLen));
-        mapFile.write(entry.first.data(), keyLen);
-        mapFile.write(reinterpret_cast<const char*>(&entry.second),
-                      sizeof(entry.second));
-    }
-
-    mapFile.close();
-} catch (const std::exception& e) {
+  try {
+    save(filePath);
+    faiss_index_logger.info("[FaissIndex] Saved index");
+  } catch (const std::exception& e) {
     faiss_index_logger.error(std::string("Failed to save index: ") + e.what());
+  }
 }
+
+FaissIndex::FileVersion FaissIndex::getFileVersion(const std::string& path) {
+  struct stat info = {};
+  if (stat(path.c_str(), &info) != 0) {
+    return {};
+  }
+  return {info.st_ino, info.st_mtim.tv_sec, info.st_mtim.tv_nsec};
 }
+
+void FaissIndex::reloadIfChanged() {
+  // Do not wait for another reload. In a process that was forked during one, the lock is never released.
+  std::unique_lock<std::mutex> reloadLock(reloadMutex, std::try_to_lock);
+  if (!reloadLock.owns_lock()) {
+    return;
+  }
+  const FileVersion current = getFileVersion(filePath + ".map");
+  {
+    std::lock_guard<std::mutex> lock(mtx);
+    if (unsaved || current == FileVersion() || current == version) {
+      return;
+    }
+  }
+  try {
+    load(filePath);
+  } catch (const std::exception& e) {
+    faiss_index_logger.error("Failed to reload " + filePath + ": " + e.what());
+  }
+}
+
 void FaissIndex::load(const std::string& filepath) {
-  std::lock_guard<std::mutex> lock(mtx);
-
-  // Load FAISS index
-  std::ifstream f(filepath, std::ios::binary);
   faiss_index_logger.info("Loading FAISS index from: " + filepath);
+  // Read the map before the index, in the opposite order of save(), so that every node in it has an embedding
+  const FileVersion newVersion = getFileVersion(filepath + ".map");
+  std::unordered_map<std::string, faiss::idx_t> newNodeIds;
+  std::unordered_map<faiss::idx_t, std::string> newEmbeddingIds;
+  readMap(filepath + ".map", newNodeIds, newEmbeddingIds);
 
-  if (f.good()) {
-    faiss_index_logger.info("File exists, loading index...");
-
-
-    faiss::Index* loaded = faiss::read_index(filepath.c_str());
-    index = dynamic_cast<faiss::IndexFlatL2*>(loaded);
-    if (!index) {
+  std::unique_ptr<faiss::IndexFlatL2> newIndex;
+  if (std::ifstream(filepath, std::ios::binary).good()) {
+    std::unique_ptr<faiss::Index> loaded(faiss::read_index(filepath.c_str()));
+    if (!dynamic_cast<faiss::IndexFlatL2*>(loaded.get())) {
       throw std::runtime_error("Loaded FAISS index is not L2 Flat index.");
     }
+    newIndex.reset(static_cast<faiss::IndexFlatL2*>(loaded.release()));
   } else {
-    index = new faiss::IndexFlatL2(dim);
+    newIndex = std::make_unique<faiss::IndexFlatL2>(dim);
   }
 
+  std::lock_guard<std::mutex> lock(mtx);
+  if (unsaved) {
+    return;  // embeddings were added in the meantime
+  }
+  delete index;
+  index = newIndex.release();
+  nodeIdToEmbeddingIdMap.swap(newNodeIds);
+  embeddingIdToNodeIdMap.swap(newEmbeddingIds);
+  version = newVersion;
   faiss_index_logger.info(
       "[FaissIndex::load] FAISS index loaded successfully.");
+}
 
-  // Load mapping file
-  std::ifstream mapFile(filepath + ".map", std::ios::binary);
+void FaissIndex::readMap(const std::string& path, std::unordered_map<std::string, faiss::idx_t>& nodeIds,
+                         std::unordered_map<faiss::idx_t, std::string>& embeddingIds) {
+  std::ifstream mapFile(path, std::ios::binary);
   if (!mapFile.is_open()) {
     faiss_index_logger.warn(
         "[FaissIndex::load] [Warning] Mapping file not found, nodeEmbeddingMap "
@@ -266,8 +290,8 @@ void FaissIndex::load(const std::string& filepath) {
     if (!mapFile.read(reinterpret_cast<char*>(&value), sizeof(value))) {
       break;
     }
-    nodeIdToEmbeddingIdMap[key] = value;
-    embeddingIdToNodeIdMap[value] = key;
+    nodeIds[key] = value;
+    embeddingIds[value] = key;
   }
 
   mapFile.close();
@@ -321,6 +345,7 @@ std::vector<float> FaissIndex::getEmbeddingById(std::string nodeId) {
 }
 
 std::string FaissIndex::getNodeIdFromEmbeddingId(faiss::idx_t embeddingId) {
+  std::lock_guard<std::mutex> lock(mtx);
   auto it = embeddingIdToNodeIdMap.find(embeddingId);
   if (it == embeddingIdToNodeIdMap.end()) {
     throw std::runtime_error("Node ID not found for embedding ID: " +

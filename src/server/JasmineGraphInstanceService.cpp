@@ -6358,6 +6358,8 @@ static void semantic_beam_search(
   // Queries run at the same time and a graph may still be growing, so each query reads the files with its own
   // NodeManager instead of sharing the one in the store. Its files belong to this thread.
   NodeManager nodeManager(incrementalLocalStoreInstance->gc);
+  incrementalLocalStoreInstance->faissNodeStore->reloadIfChanged();
+  incrementalLocalStoreInstance->faissEdgeStore->reloadIfChanged();
   SemanticBeamSearch semanticBeamSearch(
       incrementalLocalStoreInstance->faissNodeStore, incrementalLocalStoreInstance->faissEdgeStore,
       incrementalLocalStoreInstance->textEmbedder, incrementalLocalStoreInstance->textEmbedder->embed(message),
@@ -7033,6 +7035,9 @@ static void processFile(string fileName, bool isLocal, InstanceStreamHandler& ha
     std::thread embeddingThread;
     if (isEmbedGraph) {
         localStore->processing_done = false;
+        // Another worker may have written this partition since it was opened here
+        localStore->faissNodeStore->reloadIfChanged();
+        localStore->faissEdgeStore->reloadIfChanged();
         embeddingThread = std::thread([&]() {
         localStore->getAndStoreEmbeddings();
     });
