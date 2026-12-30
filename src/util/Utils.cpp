@@ -1395,7 +1395,6 @@ bool Utils::sendFileChunkToWorker(std::string host, int port, int dataPort, std:
     int sockfd;
     char data[FED_DATA_LENGTH + 1];
     struct sockaddr_in serv_addr;
-    struct hostent* server;
 
     sockfd = socket(AF_INET, SOCK_STREAM, 0);
 
@@ -1408,15 +1407,11 @@ bool Utils::sendFileChunkToWorker(std::string host, int port, int dataPort, std:
         host = Utils::split(host, '@')[1];
     }
 
-    server = gethostbyname(host.c_str());
-    if (server == NULL) {
+    bzero((char*)&serv_addr, sizeof(serv_addr));
+    if (!Utils::resolveHost(host, serv_addr)) {
         util_logger.error("ERROR, no host named " + host);
         return false;
     }
-
-    bzero((char*)&serv_addr, sizeof(serv_addr));
-    serv_addr.sin_family = AF_INET;
-    bcopy((char*)server->h_addr, (char*)&serv_addr.sin_addr.s_addr, server->h_length);
     serv_addr.sin_port = htons(port);
     if (Utils::connect_wrapper(sockfd, (struct sockaddr*)&serv_addr, sizeof(serv_addr)) < 0) {
         return false;
@@ -1523,7 +1518,6 @@ bool Utils::sendFileThroughService(std::string host, int dataPort, std::string f
     char data[FED_DATA_LENGTH + 1];
     socklen_t len;
     struct sockaddr_in serv_addr;
-    struct hostent* server;
 
     util_logger.debug("Sending file " + filePath + " through port " + std::to_string(dataPort));
     FILE *fp = fopen(filePath.c_str(), "r");
@@ -1537,15 +1531,11 @@ bool Utils::sendFileThroughService(std::string host, int dataPort, std::string f
         return false;
     }
 
-    server = gethostbyname(host.c_str());
-    if (server == NULL) {
+    bzero((char*)&serv_addr, sizeof(serv_addr));
+    if (!Utils::resolveHost(host, serv_addr)) {
         util_logger.error("ERROR, no host named " + host);
         return false;
     }
-
-    bzero((char*)&serv_addr, sizeof(serv_addr));
-    serv_addr.sin_family = AF_INET;
-    bcopy((char*)server->h_addr, (char*)&serv_addr.sin_addr.s_addr, server->h_length);
     serv_addr.sin_port = htons(dataPort);
     if (Utils::connect_wrapper(sockfd, (struct sockaddr*)&serv_addr, sizeof(serv_addr)) < 0) {
         return false;

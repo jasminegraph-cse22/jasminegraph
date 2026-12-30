@@ -658,7 +658,6 @@ void Pipeline::extractTuples(std::string host, int port, std::string masterIP, i
                                                std::to_string(port) + ", partitionId: " + std::to_string(partitionId));
         char data[FED_DATA_LENGTH + 1];
         struct sockaddr_in serv_addr;
-        struct hostent* server;
 
         int sockfd = socket(AF_INET, SOCK_STREAM, 0);
         if (sockfd < 0) {
@@ -672,16 +671,12 @@ void Pipeline::extractTuples(std::string host, int port, std::string masterIP, i
             kg_pipeline_stream_handler_logger.debug("Host after split: " + host);
         }
 
-        server = gethostbyname(host.c_str());
-        if (!server) {
+        bzero((char*)&serv_addr, sizeof(serv_addr));
+        if (!Utils::resolveHost(host, serv_addr)) {
             kg_pipeline_stream_handler_logger.error("ERROR, no host named " + host);
             return;
         }
         kg_pipeline_stream_handler_logger.debug("Host resolved: " + host);
-
-        bzero((char*)&serv_addr, sizeof(serv_addr));
-        serv_addr.sin_family = AF_INET;
-        bcopy((char*)server->h_addr, (char*)&serv_addr.sin_addr.s_addr, server->h_length);
         serv_addr.sin_port = htons(port);
 
         if (Utils::connect_wrapper(sockfd, (struct sockaddr*)&serv_addr, sizeof(serv_addr)) < 0) {
