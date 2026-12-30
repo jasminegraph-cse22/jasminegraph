@@ -135,6 +135,10 @@ class JasmineGraphInstanceService {
         std::string graphId, std::string partitionId,
         std::map<std::string, JasmineGraphIncrementalLocalStore *> &graphDBMapStreamingStores, std::string openMode ,
         bool isEmbed);
+    /** Returns the entities and facts of a knowledge graph partition as JSON:
+     * {"nodes": [[ID, name], ...], "edges": [[source ID, destination ID, edge ID, type], ...]}
+     */
+    static std::string readKGPartition(unsigned int graphId, unsigned int partitionId);
     static void loadInstanceCentralStore(
         const std::string &graphId, const std::string &partitionId,
         std::map<std::string, JasmineGraphHashMapCentralStore, std::less<>> &graphDBMapCentralStores);

@@ -16,6 +16,7 @@ limitations under the License.
 #include <hdfs.h>
 #include <stdlib.h>
 
+#include <algorithm>
 #include <chrono>
 #include <functional>  // for std::hash
 #include <iostream>
@@ -91,6 +92,82 @@ Pipeline::Pipeline(int connFd,
       chunkSize(chunkSize),
       chunksPerBatch(chunksPerBatch),
       startFromBytes(startFromBytes) {}
+
+bool Pipeline::loadExistingGraph() {
+    try {
+        for (int partition = 0; partition < numberOfPartitions; partition++) {
+            restorePartition(json::parse(readPartitionFromWorker(workerList.at(partition), partition)), partition);
+        }
+    } catch (const std::exception& e) {
+        kg_pipeline_stream_handler_logger.error("Cannot load graph " + std::to_string(graphId) + ": " + e.what());
+        return false;
+    }
+    kg_pipeline_stream_handler_logger.info(
+        "Loaded graph " + std::to_string(graphId) + ": " + std::to_string(nodeIndex.size()) + " entities, " +
+        std::to_string(existingEdges.size()) + " facts, next entity ID " + std::to_string(nextNodeIndex));
+    return true;
+}
+
+void Pipeline::restorePartition(const json& content, int partition) {
+    std::unordered_map<std::string, std::string> entityKeys;
+    for (const auto& node : content.at("nodes")) {
+        const std::string id = node.at(0);
+        const std::string key = Utils::canonicalize(node.at(1));  // the tuple streamers identify entities in this way
+        const unsigned int index = std::stoul(id);
+        entityKeys[id] = key;
+        nodeIndex.insert({key, index});
+        nextNodeIndex = std::max(nextNodeIndex, index + 1);
+    }
+    for (const auto& edge : content.at("edges")) {
+        const std::string source = edge.at(0);
+        const std::string destination = edge.at(1);
+        const std::string id = edge.at(2);
+        const std::string type = edge.at(3);
+        // An entity may be missing from a damaged partition, but its ID is still in use
+        nextNodeIndex = std::max<unsigned long>({nextNodeIndex, std::stoul(source) + 1, std::stoul(destination) + 1});
+        if (!id.empty()) {
+            const unsigned int index = std::stoul(id);
+            edgeIndex.insert(
+                {Utils::canonicalize(entityKeys[source] + "_" + type + "_" + entityKeys[destination]), index});
+            nextEdgeIndex = std::max(nextEdgeIndex, index + 1);
+        }
+        existingEdges.push_back({{source, destination}, partition});
+    }
+}
+
+std::string Pipeline::readPartitionFromWorker(const JasmineGraphServer::worker& worker, int partition) {
+    const std::string host = Utils::split(worker.hostname, '@').back();
+    const std::string address = host + ":" + std::to_string(worker.port);
+    sockaddr_in socketAddress = {};
+    if (!Utils::resolveHost(host, socketAddress)) {
+        throw std::runtime_error("no host named " + host);
+    }
+    socketAddress.sin_port = htons(worker.port);
+    int sockfd = socket(AF_INET, SOCK_STREAM, 0);
+    bool connected = sockfd >= 0 && Utils::connect_wrapper(sockfd, reinterpret_cast<sockaddr*>(&socketAddress),
+                                                           sizeof(socketAddress)) == 0;
+
+    char data[FED_DATA_LENGTH + 1];
+    int length = 0;
+    std::string content;
+    if (connected && Utils::performHandshake(sockfd, data, FED_DATA_LENGTH, masterIP) &&
+        Utils::sendExpectResponse(sockfd, data, FED_DATA_LENGTH, JasmineGraphInstanceProtocol::READ_KG_PARTITION,
+                                  JasmineGraphInstanceProtocol::OK) &&
+        Utils::sendExpectResponse(sockfd, data, FED_DATA_LENGTH, std::to_string(graphId),
+                                  JasmineGraphInstanceProtocol::OK) &&
+        Utils::send_str_wrapper(sockfd, std::to_string(partition)) &&
+        recv(sockfd, &length, sizeof(length), MSG_WAITALL) == sizeof(length)) {
+        content.resize(ntohl(length));
+        if (recv(sockfd, &content[0], content.size(), MSG_WAITALL) != static_cast<ssize_t>(content.size())) {
+            content.clear();
+        }
+    }
+    if (sockfd >= 0) close(sockfd);
+    if (content.empty()) {
+        throw std::runtime_error("worker " + address + " did not send partition " + std::to_string(partition));
+    }
+    return content;
+}
 
 void Pipeline::init() {
     OTEL_TRACE_FUNCTION();
@@ -240,6 +317,8 @@ void Pipeline::streamFromLocalFileIntoBuffer() {
             return;
         }
         file.seekg(startFromBytes);
+        this->bytes_read_so_far = startFromBytes;  // the next build continues after the bytes counted here
+        realtime_bytes_read_so_far = startFromBytes;
         kg_pipeline_stream_handler_logger.info("Starting read from byte offset: " + std::to_string(startFromBytes));
     }
 
@@ -374,6 +453,10 @@ json Pipeline::processTupleAndSaveInPartition(const std::vector<std::unique_ptr<
     HDFSMultiThreadedHashPartitioner partitions(numberOfPartitions, graphId, masterIP, true,
         workerList, true, 100,
         sqlite);
+    for (const auto& [edge, partition] : existingEdges) {
+        partitioner.addExistingEdge(edge, partition);
+        partitions.addExistingEdge(edge, partition);
+    }
     std::hash<std::string> hasher;
     std::vector<std::thread> tupleThreads;
     std::thread metaDataThread([&]() {
@@ -998,7 +1081,7 @@ bool Pipeline::streamGraphToDesignatedWorker(std::string host, int port, std::st
     }
     if (continueKGConstruction) {
         kg_pipeline_stream_handler_logger.debug("KG construction is continued");
-        long upload_bytes;
+        long upload_bytes = 0;
         std::string query = "SELECT uploaded_bytes FROM graph WHERE idgraph = " + graphId + ";";
         auto result = sqlite->runSelect(query);
 
@@ -1336,7 +1419,7 @@ bool Pipeline::streamLocalGraphToDesignatedWorker(std::string host, int port, in
     }
     if (continueKGConstruction) {
         kg_pipeline_stream_handler_logger.debug("KG construction is continued");
-        long upload_bytes;
+        long upload_bytes = 0;
         std::string query = "SELECT uploaded_bytes FROM graph WHERE idgraph = " + graphId + ";";
         auto result = sqlite->runSelect(query);
 

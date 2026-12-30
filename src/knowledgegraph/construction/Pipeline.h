@@ -50,6 +50,10 @@ class Pipeline {
                long startFromBytes);
 
 
+    /** Reads the entity IDs and facts of the graph from the workers. Call it before init() to add to an existing graph,
+     * otherwise new entities get the IDs of old ones. Returns false if a partition cannot be read.
+     */
+    bool loadExistingGraph();
     void init();
     void startStreamingFromBufferToPartitions();
 
@@ -69,6 +73,8 @@ class Pipeline {
                                                    shared_ptr<KGConstructionRate>& kgConstructionRates);
 
  private:
+    std::string readPartitionFromWorker(const JasmineGraphServer::worker& worker, int partition);
+    void restorePartition(const json& content, int partition);
     void streamFromHDFSIntoBuffer();
     void streamFromLocalFileIntoBuffer();
     void streamChunckToWorker(const std::string& chunk, int partitionId);
@@ -114,6 +120,7 @@ class Pipeline {
 
     unsigned int nextNodeIndex = 0;
     unsigned int nextEdgeIndex = 0;
+    std::vector<std::pair<std::pair<std::string, std::string>, int>> existingEdges;  // node IDs and partition
     std::mutex entityResolutionMutex;
 
     string currentTraceContext;

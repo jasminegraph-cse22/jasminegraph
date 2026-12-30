@@ -70,6 +70,8 @@ class HDFSMultiThreadedHashPartitioner {
     long getEdgeCount();
     void addEdgeCut(const std::string &edge, int index);
     void addLocalEdge(const std::string &edge, int index);
+    /** Counts an edge that the worker already stores, without sending it again. */
+    void addExistingEdge(const std::pair<std::string, std::string> &edge, int index);
     void updatePartitionTable();
     json getPartitionsMeta();
     void stopConsumerThreads();

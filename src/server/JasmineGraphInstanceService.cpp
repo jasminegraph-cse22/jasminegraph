@@ -317,6 +317,7 @@ static void degree_distribution_common(int connFd, int serverPort,
                                                 std::less<>> &graphDBMapCentralStores,
                                        bool *loop_exit_p, bool in);
 static void push_partition_command(int connFd, bool *loop_exit_p);
+static void read_kg_partition_command(int connFd, bool* loop_exit_p);
 static void push_file_command(int connFd, bool *loop_exit_p);
 static void send_edges_command(int connFd, bool *loop_exit_p);
 static void send_edges_to_hdfs_command(int connFd, bool *loop_exit_p);
@@ -447,6 +448,8 @@ void* instanceservicesession(void* dummyPt) {
             streaming_kg_construction_local(connFd, &loop_exit);
         } else if (cmd.compare(JasmineGraphInstanceProtocol::INITIATE_STREAMING_TUPLE_CONSTRUCTION) == 0) {
             streaming_tuple_extraction(connFd, serverPort, incrementalLocalStoreMap, &loop_exit);
+        } else if (cmd.compare(JasmineGraphInstanceProtocol::READ_KG_PARTITION) == 0) {
+            read_kg_partition_command(connFd, &loop_exit);
         } else if (cmd.compare(JasmineGraphInstanceProtocol::SEMANTIC_BEAM_SEARCH) == 0) {
             semantic_beam_search(connFd, instanceHandler, incrementalLocalStoreMap, &loop_exit);
         } else if (cmd.compare(JasmineGraphInstanceProtocol::AGENT_PLAN) == 0) {
@@ -939,6 +942,54 @@ static JasmineGraphIncrementalLocalStore* getStoreForQuery(
     delete store->nm;
     store->nm = buildNodeManager;
     return store;
+}
+
+std::string JasmineGraphInstanceService::readKGPartition(unsigned int graphId, unsigned int partitionId) {
+    json nodes = json::array();
+    json edges = json::array();
+    const std::string nodesFile = Utils::getJasmineGraphProperty("org.jasminegraph.server.instance.datafolder") + "/g" +
+                                  std::to_string(graphId) + "_p" + std::to_string(partitionId) + "_nodes.db";
+    if (Utils::fileExists(nodesFile)) {  // opening the partition would create missing files
+        unsigned long keySize =
+            std::stoul(Utils::getJasmineGraphProperty("org.jasminegraph.nativestore.max.label.size"));
+        NodeManager nodeManager(GraphConfig{keySize, graphId, partitionId, NodeManager::FILE_MODE});
+        for (const auto& entry : nodeManager.nodeIndex) {
+            std::unique_ptr<NodeBlock> node(nodeManager.get(entry.first));
+            nodes.push_back(json::array({entry.first, node->getAllProperties()["name"]}));
+        }
+        for (unsigned int i = 1; i < RelationBlock::nextLocalRelationIndex; i++) {
+            std::unique_ptr<RelationBlock> relation(RelationBlock::getLocalRelation(i * RelationBlock::BLOCK_SIZE));
+            if (!relation) continue;
+            auto properties = relation->getAllProperties();
+            edges.push_back(json::array({std::to_string(relation->source.nodeId),
+                                         std::to_string(relation->destination.nodeId), properties["id"],
+                                         properties["type"]}));
+        }
+        NodeManager::closeFiles();
+    }
+    json content = {{"nodes", nodes}, {"edges", edges}};
+    return content.dump(-1, ' ', false, json::error_handler_t::replace);  // a long name may be cut inside a character
+}
+
+static void read_kg_partition_command(int connFd, bool* loop_exit_p) {
+    *loop_exit_p = true;
+    char data[DATA_BUFFER_SIZE];
+    Utils::send_str_wrapper(connFd, JasmineGraphInstanceProtocol::OK);
+    std::string graphId = Utils::read_str_trim_wrapper(connFd, data, INSTANCE_DATA_LENGTH);
+    Utils::send_str_wrapper(connFd, JasmineGraphInstanceProtocol::OK);
+    std::string partitionId = Utils::read_str_trim_wrapper(connFd, data, INSTANCE_DATA_LENGTH);
+
+    try {
+        std::string content =
+            JasmineGraphInstanceService::readKGPartition(std::stoul(graphId), std::stoul(partitionId));
+        int length = htonl(content.size());
+        if (Utils::send_int_wrapper(connFd, &length, sizeof(length))) {
+            Utils::send_str_wrapper(connFd, content);
+        }
+    } catch (const std::exception& e) {
+        instance_logger.error("Cannot read partition " + partitionId + " of graph " + graphId + ": " + e.what());
+    }
+    close(connFd);
 }
 
 void JasmineGraphInstanceService::loadLocalStore(
@@ -4196,6 +4247,12 @@ static void streaming_kg_construction(
       llm_inference_engine, llm, chunkSize, chunksPerBatch, startFromBytes);
   instance_logger.info("Started listening to " + hdfsPath);
 
+  if (isResume == "y" && !streamHandler->loadExistingGraph()) {
+    instance_logger.error("Cannot continue graph " + graphID + " without its existing entities");
+    *loop_exit_p = true;
+    close(connFd);
+    return;
+  }
   streamHandler->init();
   *loop_exit_p = true;
 
@@ -4439,6 +4496,12 @@ static void streaming_kg_construction_local(
       llm_inference_engine, llm, chunkSize, chunksPerBatch, startFromBytes);
   instance_logger.info("Started listening to " + fullFilePath);
 
+  if (isResume == "y" && !streamHandler->loadExistingGraph()) {
+    instance_logger.error("Cannot continue graph " + graphID + " without its existing entities");
+    *loop_exit_p = true;
+    close(connFd);
+    return;
+  }
   streamHandler->init();
   *loop_exit_p = true;
 

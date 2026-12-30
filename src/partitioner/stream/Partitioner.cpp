@@ -43,6 +43,16 @@ partitionedEdge Partitioner::addEdge(std::pair<std::string, std::string> edge) {
     }
     return this->hashPartitioning(edge);
 }
+
+void Partitioner::addExistingEdge(const std::pair<std::string, std::string>& edge, int partition) {
+    Partition& target = partitions.at(partition);
+    if (!target.isExist(edge.first) || !target.isExist(edge.second)) {
+        this->totalVertices += 2;  // counted in the same way as in fennelPartitioning
+    }
+    target.addEdge(edge, this->isDirect);
+    this->totalEdges += 1;
+}
+
 /**
  * Linear deterministic greedy algorithem by Stanton and Kilot et al
  * equation for greedy assignment |N(v) ∩ Si| x (1 - |Si|/(n/k) )

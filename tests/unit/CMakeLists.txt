@@ -14,6 +14,7 @@ set(SOURCES
         knowledgegraph/Pipeline_test.cpp
         knowledgegraph/TextChunker_test.cpp
         nativestore/NodeManager_test.cpp
+        partitioner/Partitioner_test.cpp
         query/ThreadSafeBuffer_test.cpp
         rag/Responder_test.cpp
         server/InstanceService_test.cpp

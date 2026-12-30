@@ -114,6 +114,7 @@ const string JasmineGraphInstanceProtocol::INITIATE_LOCAL_STREAMING_KG_CONSTRUCT
 
 const string JasmineGraphInstanceProtocol::INITIATE_STREAMING_TUPLE_CONSTRUCTION =
     "initiate-streaming-tuple-extraction";
+const string JasmineGraphInstanceProtocol::READ_KG_PARTITION = "read-kg-partition";
 const string JasmineGraphInstanceProtocol::SEMANTIC_BEAM_SEARCH = "initiate-semantic-beam-search";
 const string  JasmineGraphInstanceProtocol::CHUNK_STREAM_END = "chunk-stream-end";
 const string  JasmineGraphInstanceProtocol::EXPAND_NODE_BATCH = "semantic_beam_search_expand";

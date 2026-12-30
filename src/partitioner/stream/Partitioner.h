@@ -56,6 +56,8 @@ class Partitioner {
     };
     void printStats();
     partitionedEdge addEdge(std::pair<std::string, std::string> edge);
+    /** Restores an edge that an earlier build stored in the given partition. */
+    void addExistingEdge(const std::pair<std::string, std::string>& edge, int partition);
     partitionedEdge hashPartitioning(std::pair<std::string, std::string> edge);
     partitionedEdge fennelPartitioning(std::pair<std::string, std::string> edge);
     partitionedEdge ldgPartitioning(std::pair<std::string, std::string> edge);
