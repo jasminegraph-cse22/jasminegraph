@@ -6199,9 +6199,11 @@ static void semantic_beam_search(
     return;
   }
 
-  std::thread perfThread =
-      std::thread(&PerformanceUtil::collectPerformanceStatistics);
-  perfThread.detach();
+  // The scheduler already collects these statistics. Collecting them again for
+  // every search piles up threads when many searches run at once.
+  // std::thread perfThread =
+  //     std::thread(&PerformanceUtil::collectPerformanceStatistics);
+  // perfThread.detach();
 
   JasmineGraphIncrementalLocalStore *incrementalLocalStoreInstance =
       getStoreForQuery(graphId, partition, incrementalLocalStoreMap, true);
