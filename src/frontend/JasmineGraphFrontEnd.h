@@ -64,8 +64,9 @@ class JasmineGraphFrontEnd {
     static bool constructKGStreamHDFSCommand(std::string masterIP, int connFd, int numberOfPartitions,
                                              SQLiteDBInterface *sqlite, bool *loop_exit_p);
     static void stop_graph_streaming(int connFd, bool *loop_exit_p);
+    /** Builds a knowledge graph from a text file. With updateGraph, asks for a graph and adds the whole file to it. */
     static bool constructKGStreamLocalTXTCommand(std::string masterIP, int connFd, int numberOfPartitions,
-                                          SQLiteDBInterface *sqlite, bool *loop_exit_p);
+                                          SQLiteDBInterface *sqlite, bool *loop_exit_p, bool updateGraph = false);
     static bool strian_exit;
     std::map<std::string, std::atomic<bool>> *streamsState;
     std::map<std::string, std::thread> streamingThreads;

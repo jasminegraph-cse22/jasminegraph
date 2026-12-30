@@ -29,6 +29,7 @@ const string ADD_STREAM_HDFS = "adhdfs";
 const string SEND_GRAPH_HDFS = "sdhdfs";
 const string CONSTRUCT_KG = "constructkg";
 const string CONSTRUCT_KG_LOCAL = "constructkgl";
+const string UPDATE_KG = "updatekg";
 
 const string  STOP_CONSTRUCT_KG = "stop-constructkg";
 const string ADD_STREAM_KAFKA_CSV = "adstrmkcsv";

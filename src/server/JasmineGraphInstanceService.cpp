@@ -4441,6 +4441,13 @@ static void streaming_kg_construction_local(
     string size =
     Utils::read_str_trim_wrapper(connFd, data, INSTANCE_DATA_LENGTH);
     instance_logger.info("Received HDFS Path: " + localFilePath);
+
+    string fileName = Utils::getFileName(localFilePath);
+    string fullFilePath =
+            Utils::getJasmineGraphProperty("org.jasminegraph.server.instance.datafolder") + "/" + fileName;
+    // An older file with this name would be taken for the one that the master sends after the next answer
+    if (localFilePath != fullFilePath) unlink(fullFilePath.c_str());
+
     if (!Utils::send_str_wrapper(connFd, JasmineGraphInstanceProtocol::OK)) {
         *loop_exit_p = true;
         return;
@@ -4448,11 +4455,7 @@ static void streaming_kg_construction_local(
 
     int fileSize = stoi(size);
 
-    string fileName = Utils::getFileName(localFilePath);
-
     string line;
-    string fullFilePath =
-            Utils::getJasmineGraphProperty("org.jasminegraph.server.instance.datafolder") + "/" + fileName;
 
     while (!Utils::fileExists(fullFilePath)) {
         instance_logger.error("Instance data file " + fullFilePath + " does not exist");

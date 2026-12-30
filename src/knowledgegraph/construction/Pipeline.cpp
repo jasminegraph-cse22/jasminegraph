@@ -1290,7 +1290,8 @@ bool Pipeline::streamLocalGraphToDesignatedWorker(std::string host, int port, in
                                              std::string chunkSize, string localFilePath,
                                              bool continueKGConstruction, SQLiteDBInterface* sqlite,
                                              shared_ptr<atomic<bool>>& stopFlag,
-                                             shared_ptr<KGConstructionRate>& kgConstructionRates) {
+                                             shared_ptr<KGConstructionRate>& kgConstructionRates,
+                                             bool isSeparateFile) {
     kg_pipeline_stream_handler_logger.debug("Connecting to worker Host:" + host + " Port:" + std::to_string(port));
 
     std::mutex dbLock;
@@ -1424,6 +1425,8 @@ bool Pipeline::streamLocalGraphToDesignatedWorker(std::string host, int port, in
         } catch (std::exception& e) {
             kg_pipeline_stream_handler_logger.debug(e.what());
         }
+
+        if (isSeparateFile) upload_bytes = 0;
 
         if (!sendAndExpect("y", "ok")) {
             close(sockfd);
@@ -1637,7 +1640,7 @@ bool Pipeline::streamLocalGraphToDesignatedWorker(std::string host, int port, in
 
                 previousBytesCount = completedBytes;
                 previousTimeStampBytesPerSecond = now;
-                sqlite->runUpdate(updateQuery);
+                if (!isSeparateFile) sqlite->runUpdate(updateQuery);
 
                 if (*stopFlag) {
                     Utils::send_str_wrapper(sockfd, "stop");

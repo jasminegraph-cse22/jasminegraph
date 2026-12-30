@@ -72,6 +72,7 @@ extern const string ADD_STREAM_HDFS;
 extern const string SEND_GRAPH_HDFS;
 extern const string CONSTRUCT_KG;
 extern const string CONSTRUCT_KG_LOCAL;
+extern const string UPDATE_KG;
 extern const string  STOP_CONSTRUCT_KG;
 extern const string STRM_ACK;
 extern const string ADD_STREAM_KAFKA;

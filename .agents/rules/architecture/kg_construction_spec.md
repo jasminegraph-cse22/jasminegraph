@@ -17,6 +17,7 @@ The `Pipeline` is the master orchestrator for data ingestion.
 * **Continuing a Graph**: The maps live only as long as one build. A build that continues an existing graph must call `Pipeline::loadExistingGraph()` first. It reads the entity IDs and facts of every partition from the workers, otherwise new entities would get the IDs of old ones.
 * **Graph Status**: A graph is `LOADING` while a build adds to it, `OPERATIONAL` after the worker sent "done", and `NON_OPERATIONAL` if the worker stopped before that. Questions are answered in every state. Only one build at a time may add to a graph (`beginBuild()`/`endBuild()` in `JasmineGraphFrontEnd.cpp`).
 * **Position**: `uploaded_bytes` is the position in the graph's own file where the next build continues. The worker sends it last, just before "done".
+* **Adding Another File**: `updatekg` asks for a graph ID and adds a whole separate file to that graph. It must not change `uploaded_bytes`.
 
 ### 2.2 LLM Tuple Streamers (`OllamaTupleStreamer.h` for local Ollama, `VLLMTupleStreamer.h` for vLLM)
 Instead of waiting for an LLM to process an entire document, the system streams the extraction process to minimize latency and memory usage.

@@ -2589,6 +2589,9 @@ static void runSessionCommands(const std::string& masterIP, int connFd, SQLiteDB
         } else if (line.compare(CONSTRUCT_KG_LOCAL) == 0) {
             JasmineGraphFrontEnd::constructKGStreamLocalTXTCommand(masterIP, connFd, numberOfPartitions, sqlite,
                                                                &loop_exit);
+        } else if (line.compare(UPDATE_KG) == 0) {
+            JasmineGraphFrontEnd::constructKGStreamLocalTXTCommand(masterIP, connFd, numberOfPartitions, sqlite,
+                                                               &loop_exit, true);
         } else if (line.compare(STOP_CONSTRUCT_KG) == 0) {
             JasmineGraphFrontEnd::stop_graph_streaming(connFd, &loop_exit);
         } else if (line.compare(0, STOP_STREAM_KAFKA.length(), STOP_STREAM_KAFKA) == 0 &&
@@ -5542,7 +5545,20 @@ static void stop_stream_kafka_command(int connFd, const std::string &topicName, 
             int connFd,
             int numberOfPartitions,
             SQLiteDBInterface *sqlite,
-            bool *loop_exit_p) {
+            bool *loop_exit_p,
+            bool updateGraph) {
+        std::string updateGraphID;
+        if (updateGraph) {
+            if (!writeSocketLine(connFd, "Graph ID?", loop_exit_p)) return false;
+            updateGraphID = readTrimmedSocketInput(connFd);
+            // Only knowledge graphs have the names that new facts are matched with
+            if (!Utils::is_number(updateGraphID) ||
+                sqlite->runSelect("SELECT idgraph FROM graph WHERE idgraph = " + updateGraphID + " AND (upload_path "
+                                  "LIKE 'file:%' OR (upload_path LIKE 'hdfs:%' AND model <> ''));").empty()) {
+                writeSocketLine(connFd, "There is no knowledge graph with this ID", loop_exit_p);
+                return false;
+            }
+        }
         /* =========================
          * 1. Ask for local file path
          * ========================= */
@@ -5650,13 +5666,16 @@ static void stop_stream_kafka_command(int connFd, const std::string &topicName, 
          * 6. DB: create or resume graph
          * ========================= */
         int newGraphID;
-        bool graphExists = false;
+        bool graphExists = updateGraph;
 
         std::string checkQuery =
             "SELECT idgraph, COALESCE(uploaded_bytes, 0) FROM graph WHERE upload_path = \"" + uploadPath + "\";";
         auto result = sqlite->runSelect(checkQuery);
 
-        if (!result.empty()) {
+        if (updateGraph) {
+            newGraphID = stoi(updateGraphID);
+            frontend_logger.info("Adding " + localFilePath + " to graph ID: " + updateGraphID);
+        } else if (!result.empty()) {
             newGraphID = stoi(result[0][0].second);
             graphExists = true;
             if (atof(result[0][1].second.c_str()) >= total_file_size) {
@@ -5710,7 +5729,7 @@ static void stop_stream_kafka_command(int connFd, const std::string &topicName, 
                                                  hostnamePortS, llmEngineS,
                                                  llmS, chunkSizeS, localFilePath, graphExists, sqlite,
                                                  stopFlag,
-                                                 kgConstructionRates[newGraphID]);
+                                                 kgConstructionRates[newGraphID], updateGraph);
             endBuild(newGraphID, success, sqlite);
         });
 

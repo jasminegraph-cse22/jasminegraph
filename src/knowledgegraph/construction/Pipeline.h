@@ -65,12 +65,14 @@ class Pipeline {
                                               bool continueKGConstruction, SQLiteDBInterface* sqlite,
                                               shared_ptr<atomic<bool>>& stopFlag,
                                               shared_ptr<KGConstructionRate>& kgConstructionRates);
+     /** With isSeparateFile, the whole file is added to the graph, and the position in the graph's own file is kept */
      static bool streamLocalGraphToDesignatedWorker(string host, int port, int dataPort, string masterIP,
                                                     string graphId, int numberOfPartitions, string hostNamePort,
                                                    string llmInferenceEngine, string llm, string chunkSize,
                                                    string localFilePath, bool continueKGConstruction,
                                                    SQLiteDBInterface* sqlite, shared_ptr<atomic<bool>>& stopFlag,
-                                                   shared_ptr<KGConstructionRate>& kgConstructionRates);
+                                                   shared_ptr<KGConstructionRate>& kgConstructionRates,
+                                                   bool isSeparateFile = false);
 
  private:
     std::string readPartitionFromWorker(const JasmineGraphServer::worker& worker, int partition);
