@@ -13,7 +13,11 @@ limitations under the License.
 
 #include "../../../src/metadb/SQLiteDBInterface.h"
 
+#include <sqlite3.h>
+#include <unistd.h>
+
 #include <string>
+#include <thread>
 #include "gtest/gtest.h"
 
 class SQLiteDBInterfaceTest : public ::testing::Test {
@@ -65,4 +69,22 @@ TEST_F(SQLiteDBInterfaceTest, TestRunInsertAndUpdate) {
     ASSERT_EQ(data[0][1].second, "localhost2");
     ASSERT_EQ(data[0][2].second, "127.0.0.1");
     ASSERT_EQ(data[0][3].second, "false");
+}
+
+TEST_F(SQLiteDBInterfaceTest, UpdateWaitsForAnotherReader) {
+    dbInterface->runInsert("INSERT INTO host('name', 'ip', 'is_public') VALUES('localhost', '127.0.0.1', 'false')");
+    sqlite3 *reader = nullptr;
+    ASSERT_EQ(sqlite3_open(TEST_RESOURCE_DIR "temp/jasminegraph_meta.db", &reader), SQLITE_OK);
+    ASSERT_EQ(sqlite3_exec(reader, "BEGIN; SELECT * FROM host;", nullptr, nullptr, nullptr), SQLITE_OK);
+    std::thread endOfReading([reader] {
+        usleep(300000);
+        sqlite3_exec(reader, "COMMIT;", nullptr, nullptr, nullptr);
+    });
+
+    dbInterface->runUpdate("UPDATE host SET name='localhost2' WHERE idhost=1");
+    endOfReading.join();
+    sqlite3_close(reader);
+    auto data = dbInterface->runSelect("SELECT name FROM host");
+    ASSERT_EQ(data.size(), 1);
+    EXPECT_EQ(data[0][0].second, "localhost2");
 }

@@ -40,6 +40,7 @@ int SQLiteDBInterface::init() {
         db_logger.error("Cannot open database: " + string(sqlite3_errmsg(database)));
         return -1;
     }
+    sqlite3_busy_timeout(database, 5000);  // otherwise a write is lost if another connection is reading
     db_logger.info("Database opened successfully :" + this->databaseLocation);
     return 0;
 }

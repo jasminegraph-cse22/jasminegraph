@@ -20,3 +20,4 @@ The MetaDB component serves as the global registry and source of truth for the d
 ## 3. Implicit Contracts & Constraints (Important for AI Agents)
 * **Single Source of Truth**: Any distributed feature added to JasmineGraph (like a new Temporal Index) MUST register its metadata through `SQLiteDBInterface`. If an agent hardcodes state into memory without persisting it here, the cluster will permanently lose track of that data if the Master node restarts.
 * **Thread Safety**: SQLite connections can be sensitive to concurrent threaded access depending on how they are compiled. Agents should use the provided `sqliteMutex` in the `Utils` class when modifying the MetaDB concurrently.
+* **Several Connections**: The database can be read by other connections and programs. `init()` sets a busy timeout, so a write waits for them. Without it, SQLite rejects the write at once and the change is lost.
