@@ -1055,6 +1055,11 @@ std::string Utils::send_job(std::string job_group_name, std::string metric_name,
     return response_string;
 }
 
+// Prometheus renames the job that the Pushgateway reports to exported_job, unless its config has honor_labels
+static std::string getMetricHost(const Json::Value& metric) {
+    return metric.get("exported_job", metric.get("job", "unknown")).asString();
+}
+
 std::map<std::string, std::string> Utils::getMetricMap(std::string metricName) {
     std::map<std::string, std::string> map;
     CURL* curl;
@@ -1090,10 +1095,8 @@ std::map<std::string, std::string> Utils::getMetricMap(std::string metricName) {
             Json::Reader reader;
             reader.parse(response_cpu_usages, root);
             const Json::Value results = root["data"]["result"];
-            Json::Value currentExportedJobName;
             for (int i = 0; i < results.size(); i++) {
-                currentExportedJobName = results[i]["metric"]["exported_job"];
-                map[(currentExportedJobName.asString().c_str())] = (results[i]["value"][1]).asString();
+                map[getMetricHost(results[i]["metric"])] = (results[i]["value"][1]).asString();
             }
             curl_easy_cleanup(curl);
         }
@@ -1146,38 +1149,36 @@ std::unordered_map<std::string, Utils::MetricHistory> Utils::getMetricsForHosts(
             continue;
         }
 
-        Json::Value root;
-        Json::Reader reader;
-        if (!reader.parse(response, root)) {
-            std::cerr << "Failed to parse JSON for " << metricName << std::endl;
-            curl_easy_cleanup(curl);
-            continue;
-        }
-
-        const Json::Value results = root["data"]["result"];
-        for (const auto& result : results) {
-            std::string host = result["metric"].get("exported_job", "unknown").asString();
-            const Json::Value values = result["values"];
-
-            for (const auto& entry : values) {
-                std::string timestamp = entry[0].asString();
-                double val = atof(entry[1].asString().c_str());
-
-                // Store metric based on its type
-                if (metricName == "cpu_usage") {
-                    hostMetrics[host].cpu_usage.emplace_back(val);
-                } else if (metricName == "memory_usage") {
-                    hostMetrics[host].memory_usage.emplace_back(val);
-                } else if (metricName == "load_average") {
-                    hostMetrics[host].load_average.emplace_back(val);
-                }
-            }
-        }
-
+        addMetricHistory(metricName, response, hostMetrics);
         curl_easy_cleanup(curl);
     }
 
     return hostMetrics;
+}
+
+void Utils::addMetricHistory(const std::string& metricName, const std::string& response,
+                             std::unordered_map<std::string, MetricHistory>& hostMetrics) {
+    Json::Value root;
+    Json::Reader reader;
+    if (!reader.parse(response, root)) {
+        util_logger.error("Failed to parse JSON for " + metricName);
+        return;
+    }
+
+    const Json::Value results = root["data"]["result"];
+    for (const auto& result : results) {
+        MetricHistory& history = hostMetrics[getMetricHost(result["metric"])];
+        for (const auto& entry : result["values"]) {
+            double val = atof(entry[1].asString().c_str());
+            if (metricName == "cpu_usage") {
+                history.cpu_usage.emplace_back(val);
+            } else if (metricName == "memory_usage_percentage") {
+                history.memory_usage.emplace_back(val);
+            } else if (metricName == "cpu_load_percentage") {
+                history.load_average.emplace_back(val);
+            }
+        }
+    }
 }
 
 double Utils::exponentialWeightedMovingAverage(const std::deque<double>& vals, double alpha) {

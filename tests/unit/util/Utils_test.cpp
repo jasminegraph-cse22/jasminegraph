@@ -20,8 +20,10 @@ limitations under the License.
 #include <unistd.h>
 
 #include <atomic>
+#include <deque>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include "../../../src/server/JasmineGraphInstanceProtocol.h"
@@ -210,4 +212,25 @@ TEST(UtilsTest, TestSearchResultsAlwaysEnd) {
         EXPECT_EQ(results.getWithTimeout(1).value_or("nothing"), "-1");
         EXPECT_TRUE(results.empty());
     }
+}
+
+TEST(UtilsTest, TestAddMetricHistory) {
+    auto response = [](const std::string& labels, const std::string& value) {
+        return R"({"data":{"result":[{"metric":{)" + labels + R"(},"values":[[1,"0.5"],[2,")" + value + R"("]]}]}})";
+    };
+    const std::string honorLabels = R"("job":"172.28.5.1:7780")";
+    const std::string renamedLabels = R"("exported_job":"172.28.5.1:7782","job":"pushgateway")";
+
+    std::unordered_map<std::string, Utils::MetricHistory> metrics;
+    Utils::addMetricHistory("cpu_usage", response(honorLabels, "0.1"), metrics);
+    Utils::addMetricHistory("memory_usage_percentage", response(honorLabels, "0.2"), metrics);
+    Utils::addMetricHistory("cpu_load_percentage", response(honorLabels, "0.3"), metrics);
+    Utils::addMetricHistory("cpu_usage", response(renamedLabels, "0.4"), metrics);
+    Utils::addMetricHistory("cpu_usage", "not JSON", metrics);
+
+    ASSERT_EQ(metrics.size(), 2);
+    EXPECT_EQ(metrics["172.28.5.1:7780"].cpu_usage, (std::deque<double>{0.5, 0.1}));
+    EXPECT_EQ(metrics["172.28.5.1:7780"].memory_usage, (std::deque<double>{0.5, 0.2}));
+    EXPECT_EQ(metrics["172.28.5.1:7780"].load_average, (std::deque<double>{0.5, 0.3}));
+    EXPECT_EQ(metrics["172.28.5.1:7782"].cpu_usage, (std::deque<double>{0.5, 0.4}));
 }

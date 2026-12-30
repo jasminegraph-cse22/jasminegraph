@@ -208,6 +208,10 @@ class Utils {
   static std::unordered_map<std::string, MetricHistory> getMetricsForHosts(const std::vector<std::string>& metricNames,
                                                                            int secondsBack);
 
+  /** Adds the values of one metric in a Prometheus range query response to the history of each host. */
+  static void addMetricHistory(const std::string& metricName, const std::string& response,
+                               std::unordered_map<std::string, MetricHistory>& hostMetrics);
+
   static double exponentialWeightedMovingAverage(const std::deque<double>& vals, double alpha = 0.3);
   static double computeSlope(const std::deque<double>& vals);
   static bool uploadFileToWorker(std::string host, int port, int dataPort, int graphID, std::string filePath,
